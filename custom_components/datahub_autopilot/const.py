@@ -23,9 +23,8 @@ CONF_COG_MIN_SOG = "cog_min_sog"
 
 DEFAULT_UDP_PORT = 11101
 DEFAULT_TCP_PORT = 11102
-# Max deg/sec change of the STREAMED heading. Keeping this at or below 3.0 is what
-# stays under the p70's "large course change" confirmation threshold (proven on the
-# boat) so the pilot never throws a confirm prompt.
+# Max deg/sec change of the STREAMED heading — keeps commanded course changes
+# smooth (a 90° turn executes as a ~30 s swing instead of a step).
 DEFAULT_RAMP_RATE = 3.0
 MAX_RAMP_RATE = 3.0
 MIN_RAMP_RATE = 0.5

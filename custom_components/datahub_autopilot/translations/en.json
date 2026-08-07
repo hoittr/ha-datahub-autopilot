@@ -37,7 +37,7 @@
           "tcp_port": "DataHub TCP NMEA port"
         },
         "data_description": {
-          "ramp_rate": "Max degrees/second the streamed heading changes. At or below 3.0 the p70 never shows a course-change confirmation prompt.",
+          "ramp_rate": "Max degrees/second the streamed heading changes — keeps course changes smooth (a 90° turn becomes a 30-second swing).",
           "max_runtime": "Safety watchdog: auto-disengage after this many minutes of continuous streaming.",
           "gps_stale_timeout": "Auto-disengage if no GPS fix arrives from the DataHub for this many seconds.",
           "waypoint_distance": "How far ahead of the boat the synthetic waypoint is projected.",

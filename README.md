@@ -45,10 +45,17 @@ locked heading — to the DataHub's input (UDP 11101) once per second. To the pi
 looks exactly like a chartplotter navigating to a waypoint. Press **Starboard 10°**
 and the waypoint swings 10° to starboard; the pilot follows.
 
-The one subtlety that makes it seamless: heading changes are **ramped at ≤3°/second**
-on the wire. Small increments stay under the p70's "large course change" confirmation
-threshold, so the head never pops a confirm prompt — even for a 90° turn, which is
-executed as a smooth 30-second swing.
+Heading changes are **ramped at ≤3°/second** on the wire, so even a 90° turn is
+executed as a smooth 30-second swing rather than a lurch.
+
+**About the p70's confirmation prompts (read this):** Raymarine requires a
+confirmation on the head for every Track engagement and every perceived waypoint
+change — there is no magnitude threshold and no setting to disable it. Expect **one
+confirm on the p70 each time you engage Track**. Beyond that, prompt-free operation
+depends entirely on the DataHub keeping its NMEA2000 waypoint identity stable while
+the synthetic waypoint moves: if your DataHub firmware mints a new waypoint identity
+per update, the p70 will re-prompt continuously and this method is not usable until
+that is fixed (see Known issues).
 
 ```
 ┌────────┐   WiFi    ┌────────────────┐  UDP 11101   ┌─────────┐  N2K PGNs   ┌──────────┐
@@ -118,7 +125,7 @@ Everything else is tunable later under **Configure** on the integration card:
 
 | Option | Default | What it does |
 |---|---|---|
-| Ramp rate | `3.0 °/s` | Max rate the streamed heading changes. **Keep ≤ 3.0** — that's what stays under the p70's course-change confirm threshold. Lower = gentler swings. |
+| Ramp rate | `3.0 °/s` | Max rate the streamed heading changes — keeps course changes smooth (a 90° turn becomes a 30 s swing). Lower = gentler. |
 | Max runtime | `60 min` | Safety watchdog: auto-disengages after this long engaged. `0` disables (not recommended). |
 | GPS stale timeout | `10 s` | Auto-disengage if the DataHub stops sending GPS fixes. |
 | Waypoint projection distance | `3.0 nm` | How far ahead the synthetic waypoint sits. No reason to change it. |
@@ -352,10 +359,35 @@ script:
 | Steering switch refuses with *no fresh GPS fix* | The DataHub isn't forwarding position. Check its NMEA source is the N2K bus and the GPS is up. |
 | Refuses with *no usable heading* | No `HDT` on the feed and the boat is too slow for COG fallback. Get underway, or check the EV sensor is publishing heading. |
 | Engaged in HA but the pilot does nothing | The pilot isn't in **TRACK** mode (engage it on the p70), or the DataHub Autopilot feature isn't enabled (Services → NMEA → Advanced). |
-| p70 asks to confirm a course change | Another nav source is also feeding the pilot route data, or the boat is swinging at anchor (makes prompts intermittent). The integration itself caps the ramp at 3 °/s, which stays under the prompt threshold. |
+| p70 asks to confirm once when you engage Track | Normal and unavoidable — Raymarine requires it for any non-Raymarine nav source. |
+| p70 prompts repeatedly / continuously | The pilot is seeing the waypoint identity change or its nav data flapping: DataHub conversion dropping out (check the DataHub link sensor and reboot the DataHub), another nav source feeding the pilot, or DataHub firmware minting a new waypoint identity on every update (see Known issues — not fixable from this side). |
 | Pilot drops out of Track at random | Anything interrupting the 1 Hz stream: WiFi dropouts between HA and the DataHub, HA restarts. Check `binary_sensor…datahub_link` history. |
 | Buttons greyed out | By design: engage the Steering switch first. |
 | Everything works but the boat doesn't turn | You're at ~0 kn. No water over the rudder = no turning. See the safety section. |
+
+## Known issues (field-tested 2026-08)
+
+On-water testing against a DataHub (FW 4.x) surfaced defects **in the DataHub's
+conversion**, not in this integration — all reported to PredictWind:
+
+- **Output starvation:** the DataHub's converted route data dropped off the N2K bus
+  in 3–10 s bursts (up to 80% absent), measured identically for two independent
+  senders while all its other output flowed cleanly. Each dropout knocks the pilot
+  out of Track and forces a re-confirm. A DataHub power-cycle is the first remedy.
+- **Arrival flags latched on:** the injected "not arrived" flags (`V,V`) come back
+  asserted (`A,A`) on the bus, which can re-trigger the pilot's waypoint-advance
+  cycle by itself.
+- **Waypoint identity churn:** the p70's Waypoint Advance prompt fires on waypoint
+  *name/ID* change (Raymarine-documented). The DataHub assigns its own numeric
+  waypoint identities, and with a continuously moving synthetic waypoint it can
+  mint a new identity per update → continuous confirm prompts. The feature was
+  designed for apps sending one *static* waypoint per leg (AquaMap/OpenCPN), so
+  this usage is outside its tested envelope.
+
+If you hit continuous prompting, the robust long-term alternative is driving the
+Evolution pilot in AUTO mode directly over NMEA2000 (locked-heading commands via an
+isolated USB-CAN adapter) — no Track mode, no conversion, no prompts. A future
+version of this integration may add that as a second backend.
 
 ## Design notes & limitations
 
