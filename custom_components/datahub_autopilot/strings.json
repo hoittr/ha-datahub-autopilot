@@ -1,0 +1,107 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to the PredictWind DataHub",
+        "description": "The DataHub must have the Autopilot feature enabled (Services → NMEA → Advanced → Autopilot) and be reachable from Home Assistant.",
+        "data": {
+          "host": "DataHub IP address",
+          "name": "Name"
+        },
+        "data_description": {
+          "host": "Usually 10.10.10.1 when Home Assistant is on the DataHub's WiFi.",
+          "name": "Used for the device and entity names."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the DataHub's NMEA TCP feed (port 11102). Check the IP address and that Home Assistant is on the boat network."
+    },
+    "abort": {
+      "already_configured": "This DataHub is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Streaming options",
+        "data": {
+          "ramp_rate": "Ramp rate",
+          "max_runtime": "Max runtime (0 = unlimited)",
+          "gps_stale_timeout": "GPS stale timeout",
+          "waypoint_distance": "Waypoint projection distance",
+          "magnetic_variation": "Magnetic variation (east positive)",
+          "cog_fallback": "Fall back to COG when no heading sensor",
+          "cog_min_sog": "Minimum speed for COG fallback",
+          "udp_port": "DataHub UDP input port",
+          "tcp_port": "DataHub TCP NMEA port"
+        },
+        "data_description": {
+          "ramp_rate": "Max degrees/second the streamed heading changes. At or below 3.0 the p70 never shows a course-change confirmation prompt.",
+          "max_runtime": "Safety watchdog: auto-disengage after this many minutes of continuous streaming.",
+          "gps_stale_timeout": "Auto-disengage if no GPS fix arrives from the DataHub for this many seconds.",
+          "waypoint_distance": "How far ahead of the boat the synthetic waypoint is projected.",
+          "magnetic_variation": "Only used for the cosmetic magnetic bearing in the BOD sentence. -12 means 12° West.",
+          "cog_fallback": "If no fresh HDT heading is available when engaging, lock to the GPS course-over-ground instead (only while moving).",
+          "cog_min_sog": "COG is only trusted above this speed over ground.",
+          "udp_port": "Leave at 11101 unless PredictWind changes the firmware.",
+          "tcp_port": "Leave at 11102 unless PredictWind changes the firmware."
+        }
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "steering": { "name": "Steering" }
+    },
+    "button": {
+      "port_10": { "name": "Port 10" },
+      "port_1": { "name": "Port 1" },
+      "starboard_1": { "name": "Starboard 1" },
+      "starboard_10": { "name": "Starboard 10" }
+    },
+    "sensor": {
+      "locked_heading": { "name": "Locked heading" },
+      "streamed_heading": { "name": "Streamed heading" },
+      "boat_heading": { "name": "Boat heading" },
+      "rudder_angle": { "name": "Rudder angle" },
+      "speed_over_ground": { "name": "Speed over ground" }
+    },
+    "binary_sensor": {
+      "datahub_link": { "name": "DataHub link" }
+    },
+    "number": {
+      "target_heading": { "name": "Target heading" }
+    }
+  },
+  "services": {
+    "engage": {
+      "name": "Engage",
+      "description": "Lock the boat's current heading and start streaming the synthetic route to the DataHub."
+    },
+    "disengage": {
+      "name": "Disengage",
+      "description": "Stop streaming the route."
+    },
+    "set_heading": {
+      "name": "Set heading",
+      "description": "Set the locked heading to an absolute course in degrees true.",
+      "fields": {
+        "heading": {
+          "name": "Heading",
+          "description": "Course to steer, degrees true (0-360)."
+        }
+      }
+    },
+    "adjust_heading": {
+      "name": "Adjust heading",
+      "description": "Nudge the locked heading by a relative amount (port negative, starboard positive).",
+      "fields": {
+        "degrees": {
+          "name": "Degrees",
+          "description": "Relative change in degrees."
+        }
+      }
+    }
+  }
+}

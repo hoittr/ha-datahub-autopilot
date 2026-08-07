@@ -1,0 +1,64 @@
+# DataHub Autopilot Remote — phone dashboard (core cards only, no HACS card deps).
+# Paste into a manual card (Dashboard -> Edit -> Add card -> Manual), or use as a
+# full view. Entity ids assume the integration was named "Autopilot remote";
+# adjust if you chose a different name.
+type: vertical-stack
+cards:
+  - type: entities
+    entities:
+      - entity: switch.autopilot_remote_steering
+        name: Steering (stream to pilot)
+      - entity: binary_sensor.autopilot_remote_datahub_link
+        name: DataHub link
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: switch.autopilot_remote_steering
+        state: "off"
+    card:
+      type: markdown
+      content: >-
+        ⚠️ **Not engaged.** The pilot is not being steered from here.
+        Turn on Steering, then select TRACK on the p70.
+  - type: glance
+    columns: 3
+    entities:
+      - entity: sensor.autopilot_remote_locked_heading
+        name: LOCKED
+      - entity: sensor.autopilot_remote_boat_heading
+        name: Boat
+      - entity: sensor.autopilot_remote_speed_over_ground
+        name: SOG
+  - type: horizontal-stack
+    cards:
+      - type: button
+        entity: button.autopilot_remote_port_10
+        name: −10°
+        icon: mdi:rotate-left
+        icon_height: 60px
+      - type: button
+        entity: button.autopilot_remote_port_1
+        name: −1°
+        icon: mdi:chevron-left
+        icon_height: 60px
+      - type: button
+        entity: button.autopilot_remote_starboard_1
+        name: +1°
+        icon: mdi:chevron-right
+        icon_height: 60px
+      - type: button
+        entity: button.autopilot_remote_starboard_10
+        name: +10°
+        icon: mdi:rotate-right
+        icon_height: 60px
+  - type: entities
+    entities:
+      - entity: number.autopilot_remote_target_heading
+        name: Dial a course (°T)
+  - type: history-graph
+    hours_to_show: 1
+    entities:
+      - entity: sensor.autopilot_remote_locked_heading
+        name: Locked
+      - entity: sensor.autopilot_remote_boat_heading
+        name: Boat

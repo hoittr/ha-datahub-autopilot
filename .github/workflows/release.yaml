@@ -1,0 +1,23 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  release-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build install zip
+        run: |
+          cd custom_components
+          zip -r "../datahub_autopilot-${{ github.event.release.tag_name }}.zip" \
+            datahub_autopilot -x '*/__pycache__/*'
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: datahub_autopilot-*.zip

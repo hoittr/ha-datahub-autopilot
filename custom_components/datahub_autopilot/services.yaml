@@ -1,0 +1,50 @@
+engage:
+  name: Engage
+  description: >-
+    Lock the boat's current heading and start streaming the synthetic route to
+    the DataHub. Equivalent to turning on the Steering switch. The pilot must
+    separately be in Track mode on the p70.
+
+disengage:
+  name: Disengage
+  description: >-
+    Stop streaming the route. Equivalent to turning off the Steering switch.
+    The pilot drops out of Track following once its nav data goes stale.
+
+set_heading:
+  name: Set heading
+  description: >-
+    Set the locked heading to an absolute course in degrees true. Steering must
+    be engaged. The change ramps on the wire at the configured rate.
+  fields:
+    heading:
+      name: Heading
+      description: Course to steer, degrees true (0-360).
+      required: true
+      example: 235
+      selector:
+        number:
+          min: 0
+          max: 360
+          step: 1
+          unit_of_measurement: "°"
+          mode: box
+
+adjust_heading:
+  name: Adjust heading
+  description: >-
+    Nudge the locked heading by a relative amount. Negative turns to port,
+    positive to starboard. Steering must be engaged.
+  fields:
+    degrees:
+      name: Degrees
+      description: Relative change in degrees (port negative, starboard positive).
+      required: true
+      example: -10
+      selector:
+        number:
+          min: -180
+          max: 180
+          step: 1
+          unit_of_measurement: "°"
+          mode: box

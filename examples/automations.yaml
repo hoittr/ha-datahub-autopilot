@@ -1,0 +1,117 @@
+# DataHub Autopilot Remote — example automations & scripts.
+# Replace notify.mobile_app_YOUR_PHONE with your own notify service, and adjust
+# entity ids if you named the integration something other than "Autopilot remote".
+
+automation:
+  # 1) Critical phone alert whenever the integration stops the stream ITSELF
+  #    (auto: true): max-runtime watchdog, stale GPS, internal streaming error,
+  #    or an integration reload/shutdown — as opposed to you switching it off
+  #    (auto: false). Delivery during an HA shutdown is best-effort, and a hard
+  #    HA crash cannot alert at all — the p70's own stale-data Track alarm is
+  #    the backstop for those cases.
+  - alias: "Autopilot remote: watchdog disengaged"
+    trigger:
+      - platform: event
+        event_type: datahub_autopilot_disengaged
+        event_data:
+          auto: true
+    action:
+      - service: notify.mobile_app_YOUR_PHONE
+        data:
+          title: "⚠️ Autopilot remote stopped"
+          message: >-
+            Streaming stopped: {{ trigger.event.data.reason }}.
+            The pilot will drop Track on stale data — check the helm.
+          data:
+            push:
+              sound:
+                name: default
+                critical: 1
+                volume: 1.0
+
+  # 2) Confirmation ping when engaged, with the locked heading.
+  - alias: "Autopilot remote: engaged"
+    trigger:
+      - platform: event
+        event_type: datahub_autopilot_engaged
+    action:
+      - service: notify.mobile_app_YOUR_PHONE
+        data:
+          message: >-
+            Autopilot remote engaged — locked {{ trigger.event.data.heading }}°T
+            (source: {{ trigger.event.data.source }}). Now select TRACK on the p70.
+
+  # 3) Belt-and-braces anchor guard: never keep streaming when the boat isn't
+  #    moving (no water over the rudder = pilot winds rudder to the stops).
+  - alias: "Autopilot remote: disengage when stationary"
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.autopilot_remote_speed_over_ground
+        below: 0.5
+        for: "00:03:00"
+    condition:
+      - condition: state
+        entity_id: switch.autopilot_remote_steering
+        state: "on"
+    action:
+      - service: datahub_autopilot.disengage
+      - service: notify.mobile_app_YOUR_PHONE
+        data:
+          message: "Autopilot remote disengaged: boat appears stationary."
+
+  # 4) Warn when the DataHub link drops while engaged (WiFi trouble incoming).
+  - alias: "Autopilot remote: link lost while engaged"
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.autopilot_remote_datahub_link
+        to: "off"
+        for: "00:00:05"
+    condition:
+      - condition: state
+        entity_id: switch.autopilot_remote_steering
+        state: "on"
+    action:
+      - service: notify.mobile_app_YOUR_PHONE
+        data:
+          title: "⚠️ DataHub link lost"
+          message: "Lost the DataHub NMEA feed while steering — expect auto-disengage."
+
+script:
+  # Voice steering: expose these to Assist / Google / Alexa and say
+  # "run port ten" (or create sentence triggers around them).
+  helm_port_ten:
+    alias: "Port ten"
+    sequence:
+      - service: button.press
+        target:
+          entity_id: button.autopilot_remote_port_10
+  helm_port_one:
+    alias: "Port one"
+    sequence:
+      - service: button.press
+        target:
+          entity_id: button.autopilot_remote_port_1
+  helm_starboard_one:
+    alias: "Starboard one"
+    sequence:
+      - service: button.press
+        target:
+          entity_id: button.autopilot_remote_starboard_1
+  helm_starboard_ten:
+    alias: "Starboard ten"
+    sequence:
+      - service: button.press
+        target:
+          entity_id: button.autopilot_remote_starboard_10
+
+  # Dial a specific course from anywhere (used by e.g. an input_number helper).
+  helm_steer_course:
+    alias: "Steer course"
+    fields:
+      course:
+        description: "Course to steer, degrees true"
+        example: 235
+    sequence:
+      - service: datahub_autopilot.set_heading
+        data:
+          heading: "{{ course }}"
