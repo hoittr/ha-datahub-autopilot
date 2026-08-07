@@ -20,6 +20,8 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # Personal custom repository: not submitted to home-assistant/brands.
+          ignore: brands
 
   tests:
     runs-on: ubuntu-latest
