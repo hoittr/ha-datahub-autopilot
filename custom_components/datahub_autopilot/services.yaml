@@ -1,25 +1,26 @@
 engage:
   name: Engage
   description: >-
-    Lock the boat's current heading and start streaming the synthetic route to
-    the DataHub. Equivalent to turning on the Steering switch. The pilot must
-    separately be in Track mode on the p70.
+    Engage the pilot. Signal K backend: puts the pilot in Auto (it locks the
+    current heading itself). DataHub backend: locks the current heading and
+    starts streaming the synthetic route (pilot must be in Track on the p70).
 
 disengage:
   name: Disengage
   description: >-
-    Stop streaming the route. Equivalent to turning off the Steering switch.
-    The pilot drops out of Track following once its nav data goes stale.
+    Disengage. Signal K backend: puts the pilot in STANDBY — the helm must be
+    attended immediately. DataHub backend: stops streaming the route.
 
 set_heading:
   name: Set heading
   description: >-
-    Set the locked heading to an absolute course in degrees true. Steering must
-    be engaged. The change ramps on the wire at the configured rate.
+    Set the locked heading to an absolute course. Signal K backend: degrees
+    magnetic (what the p70 shows), pilot must be in Auto. DataHub backend:
+    degrees true, ramped on the wire.
   fields:
     heading:
       name: Heading
-      description: Course to steer, degrees true (0-360).
+      description: Course to steer, degrees (0-360).
       required: true
       example: 235
       selector:
@@ -33,8 +34,9 @@ set_heading:
 adjust_heading:
   name: Adjust heading
   description: >-
-    Nudge the locked heading by a relative amount. Negative turns to port,
-    positive to starboard. Steering must be engaged.
+    Nudge the course by a relative amount — with Signal K this is the real
+    Raymarine ±1/±10 keypress. Negative turns to port, positive to starboard.
+    Pilot must be engaged (Auto or Wind mode on Signal K).
   fields:
     degrees:
       name: Degrees
@@ -48,3 +50,26 @@ adjust_heading:
           step: 1
           unit_of_measurement: "°"
           mode: box
+
+tack:
+  name: Tack
+  description: >-
+    Tack the boat through the wind (Signal K backend only; pilot in Auto or
+    Wind mode). Equivalent to pressing both course keys on the p70.
+  fields:
+    direction:
+      name: Direction
+      description: Which way to tack.
+      required: true
+      example: port
+      selector:
+        select:
+          options:
+            - port
+            - starboard
+
+advance_waypoint:
+  name: Advance waypoint
+  description: >-
+    Confirm a waypoint advance / track prompt (Signal K backend only) — the
+    wire equivalent of pressing TRACK again on the p70.

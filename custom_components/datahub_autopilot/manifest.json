@@ -1,6 +1,6 @@
 {
   "domain": "datahub_autopilot",
-  "name": "DataHub Autopilot Remote",
+  "name": "Marine Autopilot Remote",
   "codeowners": [
     "@hoittr"
   ],
@@ -13,5 +13,5 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/hoittr/ha-datahub-autopilot/issues",
   "requirements": [],
-  "version": "1.0.1"
+  "version": "2.0.0"
 }

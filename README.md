@@ -1,17 +1,23 @@
-# DataHub Autopilot Remote for Home Assistant
+# Marine Autopilot Remote for Home Assistant
 
 Steer a **Raymarine Evolution autopilot** (EV-100/EV-200, p70/p70s head) from your
-phone — through a **PredictWind DataHub** — with port/starboard nudge buttons and a
-locked-heading readout. A true "steer from the bow" remote, built on a method proven
-end-to-end on the water: *phone → Home Assistant → DataHub → NMEA2000 → EV pilot →
-rudder.*
+phone — port/starboard nudge buttons, a locked-heading readout, engage/standby, and
+tack. A true "steer from the bow" remote.
 
-| | |
+**Two backends:**
+
+| | Signal K *(recommended)* | DataHub Track-mode *(legacy)* |
+|---|---|---|
+| Path | HA → Signal K (e.g. Cerbo GX) → real Raymarine key/mode commands on NMEA2000 | HA → PredictWind DataHub → synthetic route → pilot in Track |
+| Pilot mode | Plain **Auto** — no route, no nav data | Track (engage manually on the p70) |
+| Confirmation prompts | **None** — ±1/±10 are genuine keypad presses | One per Track engage *minimum*; see Known issues |
+| Extras | Tack, remote Auto/Standby, pilot-state sensor, works at any speed | Max-runtime & stale-GPS watchdogs |
+
+| Entities | |
 |---|---|
-| **Buttons** | Port 10°, Port 1°, Starboard 1°, Starboard 10° |
-| **Readout** | Locked heading (°T), streamed heading, boat heading, rudder angle, SOG |
-| **Control** | Steering switch (engage/disengage), target-heading dial, 4 services |
-| **Safety** | Ramped course changes, max-runtime watchdog, stale-GPS auto-stop |
+| **Buttons** | Port 10, Port 1, Starboard 1, Starboard 10 |
+| **Readout** | Locked heading, pilot state, boat heading, SOG, rudder angle |
+| **Control** | Steering switch (Auto/Standby), target-heading dial, 6 services |
 
 ---
 
@@ -19,182 +25,107 @@ rudder.*
 
 This integration commands a machine that physically moves your rudder.
 
-- **Someone must be able to reach STANDBY on the p70 at all times.** That is the
-  instant disengage back to hand steering. This remote is a convenience layer, not a
-  substitute for a watch.
-- **Do not leave it engaged at anchor.** At ~0 kn the boat can't turn, and the pilot
-  will wind the rudder to the stops chasing a heading it can never reach. Use the
-  pilot's Standby at anchor. The real test of steering is **underway with way on**.
-- **First trials:** do them in open water, in daylight, with sea room, and verify the
-  boat responds to a small nudge (±1°) before trusting bigger changes.
-- Home Assistant, your WiFi, and the DataHub are all links in the chain. If any of
-  them dies, the stream stops — and the pilot then **drops out of Track following on
-  stale data** (a Raymarine behavior that acts as a useful dead-man's switch), but it
-  will announce that on the p70, not silently hand-steer for you.
+- **Someone must be able to reach STANDBY on the p70 at all times.** This remote is
+  a convenience layer, not a substitute for a watch.
+- **With the Signal K backend, turning the Steering switch OFF puts the pilot in
+  STANDBY** — the boat is instantly hand-steering. That is exactly what the Standby
+  button on the p70 does; treat the switch with the same respect.
+- The pilot — not Home Assistant — does the steering. If HA, WiFi, or Signal K die,
+  the pilot simply keeps steering its locked heading and you walk back to the p70.
+- **First trials:** dockside first (pilot in Standby, watch it accept mode changes),
+  then open water, daylight, sea room; verify a ±1° nudge before trusting ±10°.
 
-## How it works
+## How it works (Signal K backend)
 
-The DataHub's **Autopilot** feature converts inbound NMEA0183 navigation sentences
-(`XTE`/`APB`/`RMB`) into NMEA2000 navigation PGNs (129283/129284/129285) on the
-boat's backbone. A Raymarine Evolution pilot in **TRACK mode** follows those PGNs.
-
-This integration exploits that: it connects to the DataHub's NMEA feed
-(TCP 11102) to read your live GPS position and heading, and while engaged it streams
-a **synthetic one-waypoint route** — projected a few miles ahead of the boat on the
-locked heading — to the DataHub's input (UDP 11101) once per second. To the pilot it
-looks exactly like a chartplotter navigating to a waypoint. Press **Starboard 10°**
-and the waypoint swings 10° to starboard; the pilot follows.
-
-Heading changes are **ramped at ≤3°/second** on the wire, so even a 90° turn is
-executed as a smooth 30-second swing rather than a lurch.
-
-**About the p70's confirmation prompts (read this):** Raymarine requires a
-confirmation on the head for every Track engagement and every perceived waypoint
-change — there is no magnitude threshold and no setting to disable it. Expect **one
-confirm on the p70 each time you engage Track**. Beyond that, prompt-free operation
-depends entirely on the DataHub keeping its NMEA2000 waypoint identity stable while
-the synthetic waypoint moves: if your DataHub firmware mints a new waypoint identity
-per update, the p70 will re-prompt continuously and this method is not usable until
-that is fixed (see Known issues).
+Your Signal K server (for most people: **Venus OS Large on a Victron Cerbo GX**,
+which is on the NMEA2000 backbone through its VE.Can port) runs the
+[`signalk-autopilot`](https://github.com/SignalK/signalk-autopilot) plugin. That
+plugin speaks Raymarine's proprietary NMEA2000 messages: the **±1/±10 keypad
+presses** (PGN 126720), **mode changes** (Auto/Standby/Track via PGN 126208), and
+**locked-heading commands**. Home Assistant sends simple REST requests to Signal K
+and mirrors the pilot's live state over a WebSocket.
 
 ```
-┌────────┐   WiFi    ┌────────────────┐  UDP 11101   ┌─────────┐  N2K PGNs   ┌──────────┐
-│ Phone  │──────────▶│ Home Assistant │─────────────▶│ DataHub │────────────▶│ EV pilot │
-│ (±1/10)│           │ this integration│  XTE/RMB/    │ converts│ 129283/4/5  │ in TRACK │
-└────────┘           │  ramps ≤3°/s   │  APB/BOD @1Hz└─────────┘             └──────────┘
-                     └───────▲────────┘
-                             │ TCP 11102 (live GPS/heading/rudder)
+┌────────┐   WiFi/LAN   ┌────────────────┐  REST/WS   ┌──────────────┐  N2K (PGN 126720/126208) ┌──────────┐
+│ Phone  │─────────────▶│ Home Assistant │───────────▶│ Signal K     │─────────────────────────▶│ EV pilot │
+│ (±1/10)│              │ this integration│           │ (Cerbo GX)   │                          │ in AUTO  │
+└────────┘              └────────────────┘            └──────────────┘                          └──────────┘
 ```
 
-**What this cannot do** (DataHub limitations, confirmed by testing): it cannot press
-the pilot's buttons. **You must put the pilot in TRACK mode on the p70 yourself**, and
-Auto/Standby mode changes stay manual. In plain Auto (heading) mode the pilot ignores
-the streamed route entirely — which is also your fallback: pilot in Auto = remote
-inert.
+Because these are the same messages a Raymarine wired remote sends, there are **no
+confirmation prompts** — each press is a bounded, prompt-free course change in the
+pilot's normal Auto mode. The pilot is the source of truth: press +10 on the p70
+itself and HA's readout updates too.
 
-## Prerequisites
+## Prerequisites (Signal K backend)
 
-1. **PredictWind DataHub** with the Autopilot conversion enabled:
-   *Services → NMEA → Advanced → tick **Autopilot** → Save & Apply*, with the NMEA
-   source set to your N2K backbone (e.g. **NMEA2000 on CAN0**).
-2. **Raymarine Evolution pilot** (EV-100/200, ACU, p70/p70s) on the same N2K backbone.
-3. **Home Assistant** 2024.6 or newer, on a network that can reach the DataHub
-   (typically the DataHub's own WiFi, where it is `10.10.10.1`).
-4. A GPS fix and a heading source on the bus (the EV's own sensor provides heading;
-   the integration reads it as `HDT` from the DataHub feed).
+1. A **Signal K server connected to your NMEA2000 backbone**. The tested path is a
+   Victron **Cerbo GX**:
+   - Cable its VE.Can port to a spare N2K tee (Victron cable `ASS030520200`; no
+     terminator in the Cerbo's second RJ45; **remove the fuse** in the cable's power
+     lead — your backbone is already powered).
+   - Set the VE.Can profile to *VE.Can & NMEA2000 (250 kbit/s)*.
+   - Switch to **Venus OS Large** (Settings → Firmware → Online updates → Image
+     type: Large) and enable Signal K.
+   - Cerbo GX **MK2**/Ekrano note: the CAN interface is `vecan0`, but Signal K's
+     preconfigured connection says `can0` — edit the connection and restart Signal K
+     (known issue, fixed in Venus v3.70).
+2. **`signalk-autopilot` plugin** installed from the Signal K Appstore and
+   configured for *Raymarine NMEA 2000* (it auto-discovers the EV-1).
+3. If Signal K security is enabled, a **username/password with write permission**.
 
 ## Installation
 
-### Option A — HACS (recommended)
+**HACS:** ⋮ → Custom repositories → `https://github.com/hoittr/ha-datahub-autopilot`
+(Integration) → Download → restart HA.
 
-1. HACS → ⋮ menu → **Custom repositories**.
-2. Repository: `https://github.com/hoittr/ha-datahub-autopilot`, type
-   **Integration**, **Add**.
-3. Find **DataHub Autopilot Remote** in HACS, **Download**, restart Home Assistant.
-
-### Option B — manual
-
-1. Copy the `custom_components/datahub_autopilot/` folder into your Home Assistant
-   `config/custom_components/` directory (create `custom_components` if needed):
-
-   ```
-   config/
-   └── custom_components/
-       └── datahub_autopilot/
-           ├── __init__.py
-           ├── manifest.json
-           └── ...
-   ```
-
-2. Restart Home Assistant.
-
-### Option C — from the release zip
-
-Each GitHub release has a `datahub_autopilot-<version>.zip` attached (built by the
-release workflow; locally reproducible with `scripts/package.sh`). Unzip it into
-`config/custom_components/` (it contains the `datahub_autopilot` folder), then
-restart.
+**Manual:** copy `custom_components/datahub_autopilot/` into `config/custom_components/`
+and restart. **Release zip:** unzip `datahub_autopilot-<version>.zip` into
+`config/custom_components/`.
 
 ## Configuration
 
-1. **Settings → Devices & Services → Add Integration → DataHub Autopilot Remote.**
-2. Enter the DataHub's IP (default `10.10.10.1`) and a name. The flow verifies it can
-   reach the NMEA feed before finishing.
+Settings → Devices & Services → Add Integration → **Marine Autopilot Remote**:
 
-Everything else is tunable later under **Configure** on the integration card:
-
-| Option | Default | What it does |
-|---|---|---|
-| Ramp rate | `3.0 °/s` | Max rate the streamed heading changes — keeps course changes smooth (a 90° turn becomes a 30 s swing). Lower = gentler. |
-| Max runtime | `60 min` | Safety watchdog: auto-disengages after this long engaged. `0` disables (not recommended). |
-| GPS stale timeout | `10 s` | Auto-disengage if the DataHub stops sending GPS fixes. |
-| Waypoint projection distance | `3.0 nm` | How far ahead the synthetic waypoint sits. No reason to change it. |
-| Magnetic variation | `-12 °E` | Cosmetic magnetic bearing in the BOD sentence (−12 = 12°W). Set your local variation; the pilot steers on the true bearings either way. |
-| COG fallback | `on` | If no fresh HDT heading exists when engaging, lock to GPS course-over-ground instead — only above the minimum SOG below. |
-| Min speed for COG fallback | `1.0 kn` | COG is noise when stationary; never lock to it below this speed. |
-| UDP / TCP port | `11101` / `11102` | DataHub firmware defaults. Leave alone. |
+1. **Pick the backend** — Signal K (recommended) or DataHub Track-mode (legacy).
+2. Signal K: host (`venus.local` or the Cerbo's IP), port (`3000`), optional
+   username/password, SSL. The flow verifies the server before finishing.
+3. DataHub: the DataHub's IP (see the legacy section below).
 
 ## Entities
 
-With the default name ("Autopilot remote") you get:
+With the default name ("Autopilot remote"):
 
-| Entity | Type | Purpose |
-|---|---|---|
-| `switch.autopilot_remote_steering` | Switch | **Engage/disengage.** On = current heading locked and streaming. Attributes: `heading_source`, `engaged_at`, `auto_stop_in_s`, `last_disengage_reason`. |
-| `button.autopilot_remote_port_10` | Button | Nudge 10° to port. |
-| `button.autopilot_remote_port_1` | Button | Nudge 1° to port. |
-| `button.autopilot_remote_starboard_1` | Button | Nudge 1° to starboard. |
-| `button.autopilot_remote_starboard_10` | Button | Nudge 10° to starboard. |
-| `sensor.autopilot_remote_locked_heading` | Sensor | **The readout**: locked heading, °T. Blank when not engaged. Attributes: `streamed_heading`, `ramping`, `heading_source`. |
-| `number.autopilot_remote_target_heading` | Number | Dial an absolute course (0–359 °T). |
-| `sensor.autopilot_remote_boat_heading` | Sensor | Live boat heading (HDT) from the bus. |
-| `sensor.autopilot_remote_speed_over_ground` | Sensor | SOG in knots. |
-| `sensor.autopilot_remote_streamed_heading` | Sensor (diagnostic) | The ramped heading actually on the wire — watch it swing during a turn. |
-| `sensor.autopilot_remote_rudder_angle` | Sensor (diagnostic) | Live rudder angle (RSA). |
-| `binary_sensor.autopilot_remote_datahub_link` | Binary sensor (diagnostic) | TCP feed to the DataHub is up. |
-
-The buttons and the number are **deliberately greyed out until steering is engaged** —
-a press can never do anything unless you've explicitly engaged first.
-
-## Using it on the water
-
-1. **Get underway** with way on, pilot in Standby or Auto, hand on the helm.
-2. In Home Assistant, turn on **Steering**. The integration locks the boat's current
-   heading and starts streaming — the locked-heading readout lights up. (If it
-   refuses, it will tell you why: no GPS fix, no heading, no DataHub.)
-3. On the **p70**, engage **TRACK** mode. The pilot picks up the synthetic waypoint
-   and steers the locked heading. Because the locked heading *is* your current
-   heading, nothing lurches.
-4. Walk to the bow. Nudge with **±1° / ±10°**, or dial a course into **Target
-   heading**. Watch the locked-heading readout; the streamed-heading diagnostic shows
-   the ramp in progress during bigger turns.
-5. Done: press **STANDBY on the p70** (always the primary disengage), then turn the
-   **Steering** switch off.
-
-If Home Assistant restarts, WiFi drops, or the GPS feed goes stale, streaming stops
-and the pilot falls out of Track following on stale data — it will alarm on the p70.
-The integration also raises a persistent notification whenever it auto-disengages.
+| Entity | Purpose |
+|---|---|
+| `switch.autopilot_remote_steering` | **Engage / disengage.** Signal K: Auto/Standby. DataHub: start/stop streaming. Attributes: `backend`, `heading_source`, `last_disengage_reason` (+ `pilot_state` on Signal K). |
+| `button.autopilot_remote_port_10` / `_port_1` / `_starboard_1` / `_starboard_10` | Course nudges — real Raymarine keypresses on Signal K. Enabled when the pilot is in Auto/Wind mode (Signal K) or while streaming is engaged (DataHub). |
+| `sensor.autopilot_remote_locked_heading` | **The readout**: the pilot's actual target heading (°M on Signal K — what the p70 shows; °T on DataHub). Blank when not engaged. |
+| `sensor.autopilot_remote_pilot_state` | Standby / Auto / Wind vane / Track (Signal K only). |
+| `number.autopilot_remote_target_heading` | Dial an absolute course (Signal K: Auto mode only). |
+| `sensor.autopilot_remote_boat_heading` | Live boat heading. |
+| `sensor.autopilot_remote_speed_over_ground` | SOG (kn). |
+| `sensor.autopilot_remote_rudder_angle` | Rudder angle (diagnostic). |
+| `binary_sensor.autopilot_remote_data_link` | Link to Signal K / DataHub is up (diagnostic). Note: installs upgraded from v1 keep the old id `…_datahub_link`. |
 
 ## Services
 
-All four services are available for automations and scripts:
-
 ```yaml
-# Nudge 10° to port (same as the button)
+# Nudge — the real ±1/±10 keypress
 service: datahub_autopilot.adjust_heading
 data:
   degrees: -10
 ```
 
 ```yaml
-# Steer an absolute course (ramped on the wire, so a big change = smooth swing)
+# Dial an absolute course (Signal K: degrees magnetic, pilot in Auto)
 service: datahub_autopilot.set_heading
 data:
   heading: 235
 ```
 
 ```yaml
-# Engage (lock current heading) / disengage
+# Engage the pilot in Auto / drop to Standby
 service: datahub_autopilot.engage
 ```
 
@@ -202,24 +133,28 @@ service: datahub_autopilot.engage
 service: datahub_autopilot.disengage
 ```
 
+```yaml
+# Tack through the wind (Signal K only)
+service: datahub_autopilot.tack
+data:
+  direction: port
+```
+
+```yaml
+# Confirm a waypoint-advance prompt remotely (Signal K only)
+service: datahub_autopilot.advance_waypoint
+```
+
 ## Events
 
-For automations, the integration fires:
-
-- `datahub_autopilot_engaged` — data: `heading`, `source`, `entry_id`
-- `datahub_autopilot_disengaged` — data: `reason`, `auto`, `last_heading`,
-  `entry_id`. `auto` is `true` whenever the integration stopped itself — the
-  max-runtime watchdog, stale GPS, an internal streaming error, or an
-  integration reload/shutdown — and `false` only when you switched it off or
-  called the disengage service.
-
-One honest limitation: if Home Assistant itself crashes or loses power, no event
-fires at all. The backstop for that case is the pilot's own behavior — it drops
-out of Track following and alarms on the p70 when its nav data goes stale.
+- `datahub_autopilot_engaged` — the pilot left Standby (from HA **or** the p70).
+- `datahub_autopilot_disengaged` — the pilot entered Standby / streaming stopped.
+  Data: `reason`, `auto` (true only for the DataHub backend's watchdogs),
+  `last_heading`.
 
 ## Dashboard
 
-A ready-to-paste remote using only core cards (`examples/dashboard-remote.yaml`):
+Ready to paste (`examples/dashboard-remote.yaml`), core cards only:
 
 ```yaml
 type: vertical-stack
@@ -227,19 +162,11 @@ cards:
   - type: entities
     entities:
       - entity: switch.autopilot_remote_steering
-        name: Steering (stream to pilot)
-      - entity: binary_sensor.autopilot_remote_datahub_link
-        name: DataHub link
-  - type: conditional
-    conditions:
-      - condition: state
-        entity: switch.autopilot_remote_steering
-        state: "off"
-    card:
-      type: markdown
-      content: >-
-        ⚠️ **Not engaged.** The pilot is not being steered from here. Turn on
-        Steering, then select TRACK on the p70.
+        name: Pilot (Auto / Standby)
+      - entity: sensor.autopilot_remote_pilot_state
+        name: Pilot state
+      - entity: binary_sensor.autopilot_remote_data_link
+        name: Link
   - type: glance
     columns: 3
     entities:
@@ -274,137 +201,47 @@ cards:
   - type: entities
     entities:
       - entity: number.autopilot_remote_target_heading
-        name: Dial a course (°T)
+        name: Dial a course
 ```
 
-It looks like this: engage switch on top, a warning banner when idle, a big
-LOCKED/Boat/SOG row, four fat nudge buttons sized for a phone in one hand on a moving
-foredeck, and a dial-a-course box at the bottom.
+More automations (pilot-disengaged phone alert, voice steering scripts) in
+`examples/automations.yaml`.
 
-## Automation examples
-
-More in `examples/automations.yaml` — highlights:
-
-**Phone alert whenever the integration stops itself** (max-runtime watchdog, stale
-GPS, internal error, or a reload/shutdown — anything with `auto: true`; a hard HA
-crash can't alert from HA, see Events above):
-
-```yaml
-automation:
-  - alias: "Autopilot remote: watchdog disengaged"
-    trigger:
-      - platform: event
-        event_type: datahub_autopilot_disengaged
-        event_data:
-          auto: true
-    action:
-      - service: notify.mobile_app_YOUR_PHONE
-        data:
-          title: "⚠️ Autopilot remote stopped"
-          message: >-
-            Streaming stopped: {{ trigger.event.data.reason }}.
-            The pilot will drop Track on stale data — check the helm.
-          data:
-            push:
-              sound:
-                name: default
-                critical: 1
-                volume: 1.0
-```
-
-**Belt-and-braces anchor guard — never stream when the boat isn't moving:**
-
-```yaml
-automation:
-  - alias: "Autopilot remote: disengage when stationary"
-    trigger:
-      - platform: numeric_state
-        entity_id: sensor.autopilot_remote_speed_over_ground
-        below: 0.5
-        for: "00:03:00"
-    condition:
-      - condition: state
-        entity_id: switch.autopilot_remote_steering
-        state: "on"
-    action:
-      - service: datahub_autopilot.disengage
-      - service: notify.mobile_app_YOUR_PHONE
-        data:
-          message: "Autopilot remote disengaged: boat appears stationary."
-```
-
-**Voice steering** (expose these scripts to Assist/Google/Alexa):
-
-```yaml
-script:
-  helm_port_ten:
-    alias: "Port ten"
-    sequence:
-      - service: button.press
-        target:
-          entity_id: button.autopilot_remote_port_10
-  helm_starboard_ten:
-    alias: "Starboard ten"
-    sequence:
-      - service: button.press
-        target:
-          entity_id: button.autopilot_remote_starboard_10
-```
-
-## Troubleshooting
+## Troubleshooting (Signal K backend)
 
 | Symptom | Cause / fix |
 |---|---|
-| Config flow says *cannot connect* | HA isn't on the DataHub's network, or wrong IP. From the HA host: `nc -vz 10.10.10.1 11102`. |
-| Steering switch refuses with *no fresh GPS fix* | The DataHub isn't forwarding position. Check its NMEA source is the N2K bus and the GPS is up. |
-| Refuses with *no usable heading* | No `HDT` on the feed and the boat is too slow for COG fallback. Get underway, or check the EV sensor is publishing heading. |
-| Engaged in HA but the pilot does nothing | The pilot isn't in **TRACK** mode (engage it on the p70), or the DataHub Autopilot feature isn't enabled (Services → NMEA → Advanced). |
-| p70 asks to confirm once when you engage Track | Normal and unavoidable — Raymarine requires it for any non-Raymarine nav source. |
-| p70 prompts repeatedly / continuously | The pilot is seeing the waypoint identity change or its nav data flapping: DataHub conversion dropping out (check the DataHub link sensor and reboot the DataHub), another nav source feeding the pilot, or DataHub firmware minting a new waypoint identity on every update (see Known issues — not fixable from this side). |
-| Pilot drops out of Track at random | Anything interrupting the 1 Hz stream: WiFi dropouts between HA and the DataHub, HA restarts. Check `binary_sensor…datahub_link` history. |
-| Buttons greyed out | By design: engage the Steering switch first. |
-| Everything works but the boat doesn't turn | You're at ~0 kn. No water over the rudder = no turning. See the safety section. |
+| Config flow: *cannot connect* | Wrong host/port, or HA can't reach the Cerbo. From HA: `curl http://venus.local:3000/signalk`. |
+| Config flow: *invalid auth* | Signal K security is enabled; the user needs **write/admin** permission (Signal K admin UI → Security). |
+| Buttons greyed out | Pilot isn't in Auto/Wind. Engage first (switch, or Auto on the p70). |
+| Nudge fails: *"Autopilot not in wind or auto"* | signalk-autopilot isn't *receiving* pilot state — usually the Signal K↔N2K connection. On Cerbo MK2 change the connection interface from `can0` to `vecan0` and restart Signal K. |
+| Commands "succeed" but the pilot doesn't react | Signal K's N2K connection must have **output events enabled** (default on Venus). Verify the plugin found the EV-1 (its log shows the discovered address, typically 204). |
+| Everything dead after a Venus firmware update | Root password resets (SSH keys survive). Signal K config and plugins live on `/data` and survive. Re-check the connection interface name. |
+| Locked heading differs from the p70 by ~13° | It doesn't — the p70 and this integration both show **magnetic**. If you compare against a true-heading source, expect local variation. |
 
-## Known issues (field-tested 2026-08)
+## Legacy: the DataHub Track-mode backend
 
-On-water testing against a DataHub (FW 4.x) surfaced defects **in the DataHub's
-conversion**, not in this integration — all reported to PredictWind:
+The original backend streams an OpenCPN-style synthetic route (XTE/RMB/APB/BOD at
+1 Hz, ramped ≤3°/s) to a PredictWind DataHub (UDP 11101), which converts it to N2K
+navigation PGNs for a pilot in **Track** mode. It requires the DataHub Autopilot
+feature (Services → NMEA → Advanced), manual Track engagement on the p70, and a
+continuous stream (max-runtime and stale-GPS watchdogs auto-disengage loudly).
 
-- **Output starvation:** the DataHub's converted route data dropped off the N2K bus
-  in 3–10 s bursts (up to 80% absent), measured identically for two independent
-  senders while all its other output flowed cleanly. Each dropout knocks the pilot
-  out of Track and forces a re-confirm. A DataHub power-cycle is the first remedy.
-- **Arrival flags latched on:** the injected "not arrived" flags (`V,V`) come back
-  asserted (`A,A`) on the bus, which can re-trigger the pilot's waypoint-advance
-  cycle by itself.
-- **Waypoint identity churn:** the p70's Waypoint Advance prompt fires on waypoint
-  *name/ID* change (Raymarine-documented). The DataHub assigns its own numeric
-  waypoint identities, and with a continuously moving synthetic waypoint it can
-  mint a new identity per update → continuous confirm prompts. The feature was
-  designed for apps sending one *static* waypoint per leg (AquaMap/OpenCPN), so
-  this usage is outside its tested envelope.
+### Known issues (field-tested 2026-08, reported to PredictWind)
 
-If you hit continuous prompting, the robust long-term alternative is driving the
-Evolution pilot in AUTO mode directly over NMEA2000 (locked-heading commands via an
-isolated USB-CAN adapter) — no Track mode, no conversion, no prompts. A future
-version of this integration may add that as a second backend.
+- **Raymarine requires a head-unit confirmation** on every Track engagement and
+  every perceived waypoint change — there is no threshold and no setting to disable
+  it. Prompt-free Track operation therefore depends entirely on the DataHub keeping
+  its N2K waypoint identity stable.
+- Measured on-water: the DataHub's conversion **dropped route data in 3–10 s bursts**
+  (up to 80% absent), **latched arrival flags on** (injected `V,V` came back `A,A`),
+  and **churned waypoint identity** — each independently re-triggers the p70's
+  confirm prompt. The feature was designed for apps sending one static waypoint per
+  leg, not a continuously moving one.
 
-## Design notes & limitations
-
-- **Track-mode method:** the pilot follows a route it *believes* comes from a
-  chartplotter. Mode changes (Standby/Auto/Track) remain physical-only — the DataHub
-  "does not send controls for the autopilot heads" per PredictWind, confirmed by
-  testing. If you want prompt-free keypad emulation (PGN 126720) in plain Auto mode,
-  that requires hardware on the N2K bus (e.g. an isolated USB-CAN adapter); that is a
-  different, complementary project.
-- The stream **must be continuous**; the integration sends at 1 Hz and treats any
-  stall (stale GPS, dead link, HA shutdown) as a reason to disengage loudly.
-- Heading changes are executed by moving the synthetic waypoint, never by big jumps:
-  the on-wire heading ramps at the configured rate toward the target.
-- The four sentences on the wire per second: `ECXTE` (zero cross-track error),
-  `ECRMB` (bearing + range to the projected waypoint), `ECAPB` (bearing to steer),
-  `ECBOD` — the same set OpenCPN emits for an active route, which is exactly what the
-  DataHub's converter expects.
+Until PredictWind addresses those, treat this backend as experimental. It remains
+useful for bench testing and as a data source — and it's why the Signal K backend
+exists.
 
 ## Development
 
@@ -412,10 +249,11 @@ version of this integration may add that as a second backend.
 python3 -m pytest tests/ -v
 ```
 
-The test suite includes a golden differential test that compares generated sentences
-byte-for-byte against the original field-proven generator script.
+The suite includes a golden differential test locking the legacy NMEA generator to
+the original field-tested implementation, plus unit tests for the Signal K
+conversion helpers.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). No warranty: you are streaming steering commands at a
+MIT — see [LICENSE](LICENSE). No warranty: you are sending steering commands to a
 boat. Read the safety section again.

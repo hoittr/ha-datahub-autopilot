@@ -6,9 +6,24 @@ from typing import Any
 
 DOMAIN = "datahub_autopilot"
 
+# --- Backends ---
+CONF_BACKEND = "backend"
+BACKEND_SIGNALK = "signalk"
+BACKEND_DATAHUB = "datahub"
+
 # --- Config entry data ---
 DEFAULT_NAME = "Autopilot remote"
 DEFAULT_HOST = "10.10.10.1"
+
+# --- Signal K backend ---
+CONF_PORT = "port"
+CONF_USERNAME = "username"
+CONF_PASSWORD = "password"
+CONF_SSL = "ssl"
+DEFAULT_SK_HOST = "venus.local"
+DEFAULT_SK_PORT = 3000
+# Pilot states reported by signalk-autopilot (from Raymarine PGN 65379)
+PILOT_STATES = ["standby", "auto", "wind", "route"]
 
 # --- Options (all tunable after setup via Configure) ---
 CONF_UDP_PORT = "udp_port"
@@ -60,9 +75,12 @@ SERVICE_ENGAGE = "engage"
 SERVICE_DISENGAGE = "disengage"
 SERVICE_SET_HEADING = "set_heading"
 SERVICE_ADJUST_HEADING = "adjust_heading"
+SERVICE_TACK = "tack"
+SERVICE_ADVANCE_WAYPOINT = "advance_waypoint"
 
 ATTR_HEADING = "heading"
 ATTR_DEGREES = "degrees"
+ATTR_DIRECTION = "direction"
 
 # --- Events ---
 EVENT_ENGAGED = f"{DOMAIN}_engaged"

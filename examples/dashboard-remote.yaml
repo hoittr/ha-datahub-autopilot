@@ -1,15 +1,17 @@
-# DataHub Autopilot Remote — phone dashboard (core cards only, no HACS card deps).
+# Marine Autopilot Remote — phone dashboard (core cards only, no HACS card deps).
 # Paste into a manual card (Dashboard -> Edit -> Add card -> Manual), or use as a
-# full view. Entity ids assume the integration was named "Autopilot remote";
-# adjust if you chose a different name.
+# full view. Entity ids assume the integration was named "Autopilot remote".
+# sensor.autopilot_remote_pilot_state exists on the Signal K backend only.
 type: vertical-stack
 cards:
   - type: entities
     entities:
       - entity: switch.autopilot_remote_steering
-        name: Steering (stream to pilot)
-      - entity: binary_sensor.autopilot_remote_datahub_link
-        name: DataHub link
+        name: Pilot (Auto / Standby)
+      - entity: sensor.autopilot_remote_pilot_state
+        name: Pilot state
+      - entity: binary_sensor.autopilot_remote_data_link
+        name: Link
   - type: conditional
     conditions:
       - condition: state
@@ -18,8 +20,8 @@ cards:
     card:
       type: markdown
       content: >-
-        ⚠️ **Not engaged.** The pilot is not being steered from here.
-        Turn on Steering, then select TRACK on the p70.
+        ⚠️ **Pilot in Standby.** The boat is hand-steering — nudges are disabled
+        until you engage.
   - type: glance
     columns: 3
     entities:
@@ -54,7 +56,7 @@ cards:
   - type: entities
     entities:
       - entity: number.autopilot_remote_target_heading
-        name: Dial a course (°T)
+        name: Dial a course
   - type: history-graph
     hours_to_show: 1
     entities:

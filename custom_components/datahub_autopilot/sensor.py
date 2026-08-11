@@ -1,4 +1,4 @@
-"""Sensors: locked heading readout plus live boat data from the DataHub feed."""
+"""Sensors: locked heading readout plus live boat/pilot data."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
-from .engine import AutopilotEngine
+from .const import PILOT_STATES
 from .entity import AutopilotEntity
 
 
@@ -26,21 +26,22 @@ from .entity import AutopilotEntity
 class AutopilotSensorDescription(SensorEntityDescription):
     """Describes an autopilot sensor."""
 
-    value_fn: Callable[[AutopilotEngine], StateType]
-    available_fn: Callable[[AutopilotEngine], bool] = lambda engine: True
-    attributes_fn: Callable[[AutopilotEngine], dict[str, Any]] | None = None
+    value_fn: Callable[[Any], StateType]
+    available_fn: Callable[[Any], bool] = lambda engine: True
+    attributes_fn: Callable[[Any], dict[str, Any]] | None = None
+    exists_fn: Callable[[Any], bool] = lambda engine: True
 
 
-def _locked_heading_attrs(engine: AutopilotEngine) -> dict[str, Any]:
-    attrs: dict[str, Any] = {
-        "streamed_heading": round(engine.streamed, 1)
-        if engine.streamed is not None
-        else None,
-        "heading_source": engine.heading_source,
-    }
-    if engine.engaged and engine.target is not None and engine.streamed is not None:
-        delta = (engine.target - engine.streamed + 540) % 360 - 180
-        attrs["ramping"] = abs(delta) > 0.05
+def _locked_heading_attrs(engine: Any) -> dict[str, Any]:
+    attrs: dict[str, Any] = {"heading_source": engine.heading_source}
+    streamed = getattr(engine, "streamed", None)
+    if engine.supports_streamed_heading:
+        attrs["streamed_heading"] = (
+            round(streamed, 1) if streamed is not None else None
+        )
+        if engine.engaged and engine.target is not None and streamed is not None:
+            delta = (engine.target - streamed + 540) % 360 - 180
+            attrs["ramping"] = abs(delta) > 0.05
     return attrs
 
 
@@ -50,8 +51,22 @@ SENSORS: tuple[AutopilotSensorDescription, ...] = (
         icon="mdi:compass",
         native_unit_of_measurement=DEGREE,
         suggested_display_precision=0,
-        value_fn=lambda engine: engine.target,
+        value_fn=lambda engine: engine.target if engine.engaged else None,
+        available_fn=lambda engine: engine.connected
+        if engine.state_is_mirrored
+        else True,
         attributes_fn=_locked_heading_attrs,
+    ),
+    AutopilotSensorDescription(
+        key="pilot_state",
+        icon="mdi:robot",
+        device_class=SensorDeviceClass.ENUM,
+        options=PILOT_STATES,
+        value_fn=lambda engine: engine.pilot_state
+        if engine.pilot_state in PILOT_STATES
+        else None,
+        available_fn=lambda engine: engine.connected,
+        exists_fn=lambda engine: engine.supports_pilot_state,
     ),
     AutopilotSensorDescription(
         key="streamed_heading",
@@ -62,6 +77,7 @@ SENSORS: tuple[AutopilotSensorDescription, ...] = (
         value_fn=lambda engine: round(engine.streamed, 1)
         if engine.streamed is not None
         else None,
+        exists_fn=lambda engine: engine.supports_streamed_heading,
     ),
     AutopilotSensorDescription(
         key="boat_heading",
@@ -98,19 +114,19 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the sensors."""
-    engine: AutopilotEngine = entry.runtime_data
-    async_add_entities(AutopilotSensor(engine, desc) for desc in SENSORS)
+    """Set up the sensors supported by this backend."""
+    engine = entry.runtime_data
+    async_add_entities(
+        AutopilotSensor(engine, desc) for desc in SENSORS if desc.exists_fn(engine)
+    )
 
 
 class AutopilotSensor(AutopilotEntity, SensorEntity):
-    """A sensor backed by the streaming engine's live state."""
+    """A sensor backed by the engine's live state."""
 
     entity_description: AutopilotSensorDescription
 
-    def __init__(
-        self, engine: AutopilotEngine, description: AutopilotSensorDescription
-    ) -> None:
+    def __init__(self, engine, description: AutopilotSensorDescription) -> None:
         super().__init__(engine, description.key)
         self.entity_description = description
 

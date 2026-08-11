@@ -11,7 +11,6 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .engine import AutopilotEngine
 from .entity import AutopilotEntity
 
 
@@ -21,17 +20,16 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the connectivity sensor."""
-    engine: AutopilotEngine = entry.runtime_data
-    async_add_entities([DataHubLinkSensor(engine)])
+    async_add_entities([DataHubLinkSensor(entry.runtime_data)])
 
 
 class DataHubLinkSensor(AutopilotEntity, BinarySensorEntity):
-    """On when the TCP NMEA feed from the DataHub is up."""
+    """On when the link to the data source (Signal K or DataHub) is up."""
 
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(self, engine: AutopilotEngine) -> None:
+    def __init__(self, engine) -> None:
         super().__init__(engine, "datahub_link")
 
     @property

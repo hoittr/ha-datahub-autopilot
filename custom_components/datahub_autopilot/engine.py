@@ -1,11 +1,12 @@
 """Asyncio streaming engine for the DataHub Track-mode autopilot method.
 
-Ported from the proven ``streamer.py``: reads live NMEA0183 (RMC/HDT/RSA) from the
-DataHub's TCP feed, and while engaged emits an OpenCPN-style synthetic route
-(XTE + RMB + APB + BOD) at 1 Hz to the DataHub's UDP input, ramping heading
-changes at <= ramp_rate deg/sec so the p70 never raises a course-change
-confirmation prompt. The DataHub converts the route to N2K PGNs 129283/129284/
-129285 which a Raymarine Evolution pilot in TRACK mode follows.
+Ported from the field-tested ``streamer.py``: reads live NMEA0183 (RMC/HDT/RSA)
+from the DataHub's TCP feed, and while engaged emits an OpenCPN-style synthetic
+route (XTE + RMB + APB + BOD) at 1 Hz to the DataHub's UDP input, ramping heading
+changes at <= ramp_rate deg/sec so commanded course changes stay smooth. The
+DataHub converts the route to N2K PGNs 129283/129284/129285 which a Raymarine
+Evolution pilot in TRACK mode follows. Note: ramping does NOT suppress the p70's
+Track confirmation prompts — see the README's Known issues for that saga.
 """
 
 from __future__ import annotations
@@ -56,6 +57,15 @@ STREAM_INTERVAL = 1.0
 
 class AutopilotEngine:
     """Owns the DataHub connections and the streaming state machine."""
+
+    backend = "datahub"
+    # Capability flags used by the entity platforms
+    supports_streamed_heading = True
+    supports_pilot_state = False
+    # Engaged state is owned locally (we ARE the streamer), never stale.
+    state_is_mirrored = False
+    # Pilot mode is unknowable over the DataHub (it only converts route data)
+    pilot_state: str | None = None
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
@@ -162,7 +172,38 @@ class AutopilotEngine:
             return None
         return max(0.0, self.max_runtime - (time.monotonic() - self._engaged_mono))
 
+    @property
+    def can_nudge(self) -> bool:
+        return self.connected and self.engaged
+
+    @property
+    def can_set_target(self) -> bool:
+        return self.connected and self.engaged
+
     # ------------------------------------------------------------------ control
+    # Async facade shared with the Signal K backend.
+
+    async def async_engage(self) -> None:
+        self.engage()
+
+    async def async_disengage(self, reason: str = "user", auto: bool = False) -> None:
+        self.disengage(reason, auto)
+
+    async def async_adjust(self, delta: int) -> None:
+        self.adjust(delta)
+
+    async def async_set_target(self, heading: float) -> None:
+        self.set_target(heading)
+
+    async def async_tack(self, direction: str) -> None:
+        raise HomeAssistantError(
+            "Tack is only available with the Signal K backend"
+        )
+
+    async def async_advance_waypoint(self) -> None:
+        raise HomeAssistantError(
+            "Waypoint advance is only available with the Signal K backend"
+        )
 
     @callback
     def engage(self) -> None:
@@ -409,8 +450,8 @@ class AutopilotEngine:
         assert self.lat is not None and self.lon is not None
         if self.streamed is None:
             self.streamed = float(self.target)
-        # Ramp <= ramp_rate deg per 1 s tick: stays under the p70's
-        # course-change confirmation threshold.
+        # Ramp <= ramp_rate deg per 1 s tick: keeps the commanded course
+        # change smooth instead of a step.
         self.streamed = ramp_toward(self.streamed, self.target, self.ramp_rate)
         sentences = build_route_sentences(
             self.lat,
@@ -466,6 +507,7 @@ class AutopilotEngine:
     def state_snapshot(self) -> dict[str, Any]:
         """Snapshot for the diagnostics platform."""
         return {
+            "backend": self.backend,
             "connected": self.connected,
             "engaged": self.engaged,
             "target": self.target,

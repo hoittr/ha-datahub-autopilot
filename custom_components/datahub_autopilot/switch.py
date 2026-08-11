@@ -1,4 +1,4 @@
-"""Steering switch: engage/disengage the streamed route."""
+"""Steering switch: engage/disengage the pilot (or the streamed route)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .engine import AutopilotEngine
 from .entity import AutopilotEntity
 
 
@@ -19,22 +18,29 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the steering switch."""
-    engine: AutopilotEngine = entry.runtime_data
-    async_add_entities([SteeringSwitch(engine)])
+    async_add_entities([SteeringSwitch(entry.runtime_data)])
 
 
 class SteeringSwitch(AutopilotEntity, SwitchEntity):
-    """On = locked heading is being streamed to the DataHub.
+    """On = the pilot is actively steering under this remote's control.
 
-    Turning on locks the boat's current heading (HOLD) and starts the 1 Hz
-    route stream. The pilot must separately be put in TRACK mode on the p70 —
-    the DataHub cannot press the pilot's buttons.
+    Signal K backend: on = pilot in Auto/Wind/Route, off = Standby — turning it
+    off means the helm must be attended immediately, exactly like pressing
+    STANDBY on the p70. DataHub backend: on = locked heading is being streamed.
     """
 
     _attr_icon = "mdi:ship-wheel"
 
-    def __init__(self, engine: AutopilotEngine) -> None:
+    def __init__(self, engine) -> None:
         super().__init__(engine, "steering")
+
+    @property
+    def available(self) -> bool:
+        # Signal K mirrors the pilot's state: while disconnected the mirror is
+        # stale, so show unavailable instead of a possibly-wrong on/off.
+        if self._engine.state_is_mirrored:
+            return self._engine.connected
+        return True
 
     @property
     def is_on(self) -> bool:
@@ -44,21 +50,23 @@ class SteeringSwitch(AutopilotEntity, SwitchEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         engine = self._engine
         attrs: dict[str, Any] = {
+            "backend": engine.backend,
             "last_disengage_reason": engine.last_disengage_reason,
             "heading_source": engine.heading_source,
         }
+        if engine.supports_pilot_state:
+            attrs["pilot_state"] = engine.pilot_state
         if engine.engaged:
             attrs["engaged_at"] = (
                 engine.engaged_at.isoformat() if engine.engaged_at else None
             )
             remaining = engine.runtime_remaining
-            attrs["auto_stop_in_s"] = (
-                round(remaining) if remaining is not None else None
-            )
+            if remaining is not None:
+                attrs["auto_stop_in_s"] = round(remaining)
         return attrs
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        self._engine.engage()
+        await self._engine.async_engage()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self._engine.disengage("switched off")
+        await self._engine.async_disengage("switched off")
