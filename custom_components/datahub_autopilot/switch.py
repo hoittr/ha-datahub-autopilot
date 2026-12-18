@@ -9,6 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import PILOT_STATES
 from .entity import AutopilotEntity
 
 
@@ -36,15 +37,20 @@ class SteeringSwitch(AutopilotEntity, SwitchEntity):
 
     @property
     def available(self) -> bool:
-        # Signal K mirrors the pilot's state: while disconnected the mirror is
-        # stale, so show unavailable instead of a possibly-wrong on/off.
-        if self._engine.state_is_mirrored:
-            return self._engine.connected
-        return True
+        # Signal K mirrors the pilot's state: unless that state is arriving
+        # and fresh (link up AND the pilot talking), show unavailable instead
+        # of a possibly-wrong on/off. "Off" must always mean "the pilot says
+        # Standby", never "we do not know". The DataHub engine owns its
+        # engaged state, so it is always live.
+        return self._engine.pilot_live
 
     @property
-    def is_on(self) -> bool:
-        return self._engine.engaged
+    def is_on(self) -> bool | None:
+        engine = self._engine
+        if engine.supports_pilot_state and engine.pilot_state not in PILOT_STATES:
+            # A mode this integration does not know: neither on nor off.
+            return None
+        return engine.engaged
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

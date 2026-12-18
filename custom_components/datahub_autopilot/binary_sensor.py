@@ -1,4 +1,4 @@
-"""Connectivity binary sensor for the DataHub NMEA feed."""
+"""Connectivity binary sensor: the link to Signal K or to the DataHub feed."""
 
 from __future__ import annotations
 
@@ -24,7 +24,12 @@ async def async_setup_entry(
 
 
 class DataHubLinkSensor(AutopilotEntity, BinarySensorEntity):
-    """On when the link to the data source (Signal K or DataHub) is up."""
+    """On when the link to the data source (Signal K or DataHub) is up.
+
+    Signal K backend: this is the link to the Signal K server only. Whether
+    the pilot itself is talking shows in the Steering switch and Pilot state
+    sensor, which go unavailable when its data is more than 10 s old.
+    """
 
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC

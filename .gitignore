@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 dist/
+# Home Assistant's scratch config dir when tests/ha runs under pytest-homeassistant
+tests/testing_config/

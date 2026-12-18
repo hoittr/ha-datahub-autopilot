@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Choose how to reach your autopilot",
-        "description": "Signal K is the recommended backend: a Signal K server (e.g. Venus OS Large on a Victron Cerbo GX) with the signalk-autopilot plugin sends real Raymarine key commands — prompt-free. The DataHub Track-mode backend is legacy; see the README's Known issues.",
+        "description": "Signal K is the recommended backend: it sends Raymarine key commands to the pilot over NMEA 2000, through the signalk-autopilot plugin of a Signal K server (e.g. Venus OS Large on a Victron Cerbo GX). The DataHub Track-mode backend is legacy; see the README's Known issues.",
         "data": {
           "backend": "Backend"
         }
@@ -17,12 +17,14 @@
           "username": "Username (if security is enabled)",
           "password": "Password",
           "ssl": "Use SSL/TLS",
+          "verify_ssl": "Verify the SSL certificate",
           "name": "Name"
         },
         "data_description": {
           "host": "Hostname or IP of the Signal K server, e.g. venus.local or the Cerbo's IP.",
-          "username": "Leave empty if the Signal K server has security disabled.",
-          "name": "Used for the device and entity names."
+          "username": "Leave empty if the Signal K server has security disabled. The user needs read/write permission.",
+          "verify_ssl": "Only used with SSL/TLS. Turn off for Signal K's own self-signed certificate.",
+          "name": "Used for the device and entity names. Must differ from every other autopilot remote."
         }
       },
       "datahub": {
@@ -34,17 +36,41 @@
         },
         "data_description": {
           "host": "Usually 10.10.10.1 when Home Assistant is on the DataHub's WiFi.",
-          "name": "Used for the device and entity names."
+          "name": "Used for the device and entity names. Must differ from every other autopilot remote."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure the Signal K connection",
+        "description": "Change the address or the credentials of {name}. The connection is checked before anything is saved; entity ids and history are kept.",
+        "data": {
+          "host": "Signal K host",
+          "port": "Port",
+          "username": "Username (if security is enabled)",
+          "password": "Password",
+          "ssl": "Use SSL/TLS",
+          "verify_ssl": "Verify the SSL certificate"
+        },
+        "data_description": {
+          "host": "Hostname or IP of the Signal K server, e.g. venus.local or the Cerbo's IP.",
+          "username": "Leave empty if the Signal K server has security disabled. The user needs read/write permission.",
+          "verify_ssl": "Only used with SSL/TLS. Turn off for Signal K's own self-signed certificate."
         }
       }
     },
     "error": {
       "cannot_connect": "Could not reach the server. Check the address and that Home Assistant is on the boat network.",
       "not_signalk": "The server responded, but does not look like a Signal K server.",
-      "invalid_auth": "Signal K rejected the username/password."
+      "invalid_auth": "Signal K rejected the username/password.",
+      "auth_required": "This Signal K server has security enabled: enter the username and password of a user with read/write permission.",
+      "read_only_user": "This Signal K user is read-only and could not command the pilot. Give the user read/write permission in Signal K (Security → Users), or use another user.",
+      "plugin_missing": "The signalk-autopilot plugin is not installed or not enabled on this Signal K server. Install it from the Signal K Appstore: search for \"autopilot\" (the package is @signalk/signalk-autopilot, listed as \"Signal K autopilot\"). Restart Signal K, enable the plugin under Server → Plugin Config → \"Autopilot Control\", and try again.",
+      "name_in_use": "Another autopilot remote already uses this name. Choose a different name, or delete the other entry first (when upgrading from v1: delete the DataHub entry before adding Signal K)."
     },
     "abort": {
-      "already_configured": "This autopilot connection is already configured."
+      "already_configured": "This autopilot connection is already configured.",
+      "reconfigure_successful": "The connection settings were saved and the remote was reloaded.",
+      "reconfigure_signalk_only": "Only Signal K entries can be reconfigured. For a DataHub entry use Configure for the streaming options, or remove and re-add it to change the address.",
+      "reconfigure_failed": "The entry to reconfigure no longer exists."
     }
   },
   "options": {
@@ -76,7 +102,7 @@
       }
     },
     "abort": {
-      "no_options_signalk": "The Signal K backend has no options — connection settings are set during setup (remove and re-add to change them)."
+      "no_options_signalk": "The Signal K backend has no options. To change the address, the SSL settings or the username and password, use Reconfigure in the entry's menu."
     }
   },
   "selector": {
@@ -89,16 +115,31 @@
   },
   "entity": {
     "switch": {
-      "steering": { "name": "Steering" }
+      "steering": {
+        "name": "Steering"
+      }
     },
     "button": {
-      "port_10": { "name": "Port 10" },
-      "port_1": { "name": "Port 1" },
-      "starboard_1": { "name": "Starboard 1" },
-      "starboard_10": { "name": "Starboard 10" }
+      "port_10": {
+        "name": "Port 10"
+      },
+      "port_1": {
+        "name": "Port 1"
+      },
+      "starboard_1": {
+        "name": "Starboard 1"
+      },
+      "starboard_10": {
+        "name": "Starboard 10"
+      },
+      "standby": {
+        "name": "Standby"
+      }
     },
     "sensor": {
-      "locked_heading": { "name": "Locked heading" },
+      "locked_heading": {
+        "name": "Locked heading"
+      },
       "pilot_state": {
         "name": "Pilot state",
         "state": {
@@ -108,60 +149,102 @@
           "route": "Track"
         }
       },
-      "streamed_heading": { "name": "Streamed heading" },
-      "boat_heading": { "name": "Boat heading" },
-      "rudder_angle": { "name": "Rudder angle" },
-      "speed_over_ground": { "name": "Speed over ground" }
+      "streamed_heading": {
+        "name": "Streamed heading"
+      },
+      "boat_heading": {
+        "name": "Boat heading"
+      },
+      "rudder_angle": {
+        "name": "Rudder angle"
+      },
+      "speed_over_ground": {
+        "name": "Speed over ground"
+      }
     },
     "binary_sensor": {
-      "datahub_link": { "name": "Data link" }
+      "datahub_link": {
+        "name": "Data link"
+      }
     },
     "number": {
-      "target_heading": { "name": "Target heading" }
+      "target_heading": {
+        "name": "Target heading"
+      }
     }
   },
   "services": {
     "engage": {
       "name": "Engage",
-      "description": "Engage the pilot (Signal K: Auto mode; DataHub: start streaming the locked heading)."
+      "description": "Engage the pilot (Signal K: Auto mode from Standby, never out of Wind or Track; DataHub: start streaming the locked heading).",
+      "fields": {
+        "config_entry_id": {
+          "name": "Autopilot remote",
+          "description": "Which autopilot remote this command is for. Only needed when more than one is set up."
+        }
+      }
     },
     "disengage": {
       "name": "Disengage",
-      "description": "Disengage (Signal K: STANDBY — attend the helm; DataHub: stop streaming)."
+      "description": "Disengage (Signal K: STANDBY — attend the helm; always sent, and it fails unless the pilot itself confirms Standby. DataHub: stop streaming). With several remotes and none named, or a remote named that is not loaded, all of them are disengaged.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Autopilot remote",
+          "description": "Which autopilot remote this command is for. Only needed when more than one is set up."
+        }
+      }
     },
     "set_heading": {
       "name": "Set heading",
-      "description": "Set the locked heading to an absolute course (Signal K: degrees magnetic, Auto mode; DataHub: degrees true).",
+      "description": "Set the locked heading to an absolute course, however large the turn (Signal K: degrees magnetic, Auto mode; DataHub: degrees true).",
       "fields": {
         "heading": {
           "name": "Heading",
           "description": "Course to steer, degrees (0-360)."
+        },
+        "config_entry_id": {
+          "name": "Autopilot remote",
+          "description": "Which autopilot remote this command is for. Only needed when more than one is set up."
         }
       }
     },
     "adjust_heading": {
       "name": "Adjust heading",
-      "description": "Nudge the course (port negative, starboard positive) — the real Raymarine keypress on Signal K.",
+      "description": "Nudge the course (port negative, starboard positive) — the real Raymarine keypress on Signal K. Success means the keys were sent.",
       "fields": {
         "degrees": {
           "name": "Degrees",
-          "description": "Relative change in degrees."
+          "description": "Relative change in whole degrees. A fraction is rounded to the nearest degree (halves away from zero); less than half a degree is refused."
+        },
+        "config_entry_id": {
+          "name": "Autopilot remote",
+          "description": "Which autopilot remote this command is for. Only needed when more than one is set up."
         }
       }
     },
     "tack": {
       "name": "Tack",
-      "description": "Tack through the wind (Signal K only; Auto or Wind mode).",
+      "description": "Auto-tack, the p70's two-key tack (Signal K only; Auto or Wind mode). Success means the keys were sent.",
       "fields": {
         "direction": {
           "name": "Direction",
-          "description": "Which way to tack."
+          "description": "Which way the boat turns: port or starboard."
+        },
+        "config_entry_id": {
+          "name": "Autopilot remote",
+          "description": "Which autopilot remote this command is for. Only needed when more than one is set up."
         }
       }
     },
     "advance_waypoint": {
       "name": "Advance waypoint",
-      "description": "Confirm a waypoint advance / track prompt (Signal K only)."
+      "description": "Sends the Raymarine \"advance waypoint\" command (Signal K only). Accepted only while the pilot is live in Track mode; otherwise nothing is sent.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Autopilot remote",
+          "description": "Which autopilot remote this command is for. Only needed when more than one is set up."
+        }
+      }
     }
   }
 }

@@ -1,4 +1,4 @@
-"""Course-nudge buttons: port/starboard 1 and 10 degrees."""
+"""Buttons: course nudges (port/starboard 1 and 10 degrees) and Standby."""
 
 from __future__ import annotations
 
@@ -32,13 +32,22 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the nudge buttons."""
+    """Set up the nudge buttons and, for a mirrored pilot, the Standby button."""
     engine = entry.runtime_data
-    async_add_entities(NudgeButton(engine, desc) for desc in BUTTONS)
+    entities: list[ButtonEntity] = [NudgeButton(engine, desc) for desc in BUTTONS]
+    if engine.state_is_mirrored:
+        # The DataHub backend owns its engaged state, so its switch never goes
+        # unavailable and can always be turned off.
+        entities.append(StandbyButton(engine))
+    async_add_entities(entities)
 
 
 class NudgeButton(AutopilotEntity, ButtonEntity):
-    """Nudge the course — with Signal K this is the real Raymarine keypress."""
+    """Nudge the course — with Signal K this is the real Raymarine keypress.
+
+    A successful press means the key was sent to the pilot; a keypress is not
+    acknowledged by the pilot, so watch the locked heading for the effect.
+    """
 
     entity_description: NudgeButtonDescription
 
@@ -48,8 +57,30 @@ class NudgeButton(AutopilotEntity, ButtonEntity):
 
     @property
     def available(self) -> bool:
-        # Greyed out until the pilot can accept nudges (engaged / Auto mode).
+        # Greyed out until the pilot can accept nudges: Signal K backend, the
+        # pilot is live in Auto or Wind; DataHub backend, steering is engaged.
         return self._engine.can_nudge
 
     async def async_press(self) -> None:
         await self._engine.async_adjust(self.entity_description.delta)
+
+
+class StandbyButton(AutopilotEntity, ButtonEntity):
+    """Send Standby to the pilot, whatever the remote knows about it.
+
+    The steering switch mirrors the pilot, so it is unavailable exactly when
+    the remote cannot see the pilot (link down, or pilot data not live), and
+    Home Assistant does not deliver an action to an unavailable entity: no
+    error, no command. This button is the control that is left then. It is
+    available for as long as the integration is loaded and always sends the
+    command; like the disengage service it fails unless the pilot itself
+    confirms Standby, and the error says whether the command went out.
+    """
+
+    _attr_icon = "mdi:hand-back-left"
+
+    def __init__(self, engine) -> None:
+        super().__init__(engine, "standby")
+
+    async def async_press(self) -> None:
+        await self._engine.async_disengage("standby button")

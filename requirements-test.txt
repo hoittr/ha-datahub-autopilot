@@ -1,0 +1,17 @@
+# Test requirements for tests/ha (the integration inside a real Home Assistant).
+# pytest-homeassistant is Home Assistant's own test plugin. It is versioned like
+# Home Assistant and pins the matching core, pytest and pytest-asyncio, so this
+# one pin fixes them all. 2026.12.2 needs Python 3.14.2 or later.
+# pytest-timeout is for the "timeout" setting in pytest.ini.
+#
+# Home Assistant 2026.10 and older have no pytest-homeassistant; there the same
+# helpers come from pytest-homeassistant-custom-component, and tests/ha runs on
+# either (tests/ha/ha_plugin.py). CI also runs:
+#   pytest-homeassistant-custom-component==0.13.375  Home Assistant 2026.10.4, Python 3.14
+#   pytest-homeassistant-custom-component==0.13.236  Home Assistant 2025.4.4,  Python 3.13
+#   pytest-homeassistant-custom-component==0.13.136  Home Assistant 2024.6.4,  Python 3.12
+#     (the minimum supported); the last two together with "josepy<2"
+# See .github/workflows/validate.yaml.
+# The pure tests (tests/test_*.py) need only: pytest
+pytest-homeassistant==2026.12.2
+pytest-timeout

@@ -39,7 +39,21 @@ def shortest_delta(target: float, current: float) -> float:
 def ramp_toward(current: float, target: float, max_step: float) -> float:
     """Move current toward target by at most max_step degrees (shortest way around)."""
     delta = shortest_delta(target, current)
+    if abs(delta) <= max_step:
+        # Land exactly on the target. Adding the remaining delta instead can
+        # leave 360.0 (or 359.99999999999994) through float residue when the
+        # ramp settles on 000, which then went on the wire as bearing 360.0.
+        return float(target) % 360
     return (current + max(-max_step, min(max_step, delta))) % 360
+
+
+def format_bearing(value: float) -> str:
+    """Format a bearing with one decimal, always inside 000.0-359.9.
+
+    Rounding happens BEFORE the wrap: 359.96 formats as 0.0, never the
+    out-of-range 360.0.
+    """
+    return f"{round(value, 1) % 360:.1f}"
 
 
 def project_waypoint(
@@ -71,29 +85,54 @@ def build_route_sentences(
     wlat, wlon = project_waypoint(lat, lon, heading, distance_nm)
     wla, wla_h = format_coord(wlat)
     wlo, wlo_h = format_coord(wlon, lon=True)
-    magnetic = (heading - magnetic_variation) % 360
+    # The waypoint is projected on the unrounded heading; only the bearing
+    # FIELDS are rounded and wrapped (they must never read 360.0).
+    true = format_bearing(heading)
+    magnetic = format_bearing(heading - magnetic_variation)
     return [
         nmea_sentence("ECXTE,A,A,0.000,R,N,A"),
         nmea_sentence(
             f"ECRMB,A,0.000,R,ORIG,AITGT,{wla},{wla_h},{wlo},{wlo_h},"
-            f"{distance_nm:.1f},{heading:.1f},{sog},V,A"
+            f"{distance_nm:.1f},{true},{sog},V,A"
         ),
         nmea_sentence(
-            f"ECAPB,A,A,0.000,R,N,V,V,{heading:.1f},T,AITGT,"
-            f"{heading:.1f},T,{heading:.1f},T"
+            f"ECAPB,A,A,0.000,R,N,V,V,{true},T,AITGT,{true},T,{true},T"
         ),
-        nmea_sentence(f"ECBOD,{heading:.1f},T,{magnetic:.1f},M,AITGT,ORIG"),
+        nmea_sentence(f"ECBOD,{true},T,{magnetic},M,AITGT,ORIG"),
     ]
+
+
+def checksum_ok(line: str) -> bool:
+    """True unless the line carries a checksum that does not match its body.
+
+    A line WITHOUT a ``*hh`` suffix is accepted (as before): some talkers
+    omit it. A line with a wrong or malformed one is line noise or a
+    truncated/merged sentence and must not be parsed into boat state.
+    """
+    body, star, given = line.partition("*")
+    if not star:
+        return True
+    given = given.strip()
+    if len(given) != 2:
+        return False
+    try:
+        expected = int(given, 16)
+    except ValueError:
+        return False
+    return reduce(xor, map(ord, body[1:]), 0) == expected
 
 
 def parse_line(line: str) -> dict[str, Any] | None:
     """Parse one inbound NMEA0183 line from the DataHub into a state-update dict.
 
     Recognizes RMC (position / SOG / COG), HDT (true heading), and RSA (rudder
-    angle) from any talker. Returns None for anything else or malformed input.
+    angle) from any talker. Returns None for anything else, for malformed
+    input, and for a line whose checksum is present but wrong.
     """
     line = line.strip()
     if len(line) < 7 or not line.startswith("$"):
+        return None
+    if not checksum_ok(line):
         return None
     kind = line[3:6]
     fields = line.split(",")

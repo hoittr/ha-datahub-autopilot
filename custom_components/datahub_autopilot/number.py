@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import math
+
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import DEGREE
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import MAX_DIAL_STEP
 from .entity import AutopilotEntity
 
 
@@ -26,6 +30,12 @@ class TargetHeadingNumber(AutopilotEntity, NumberEntity):
     Signal K backend: degrees magnetic (what the p70 shows), sent as a
     locked-heading command; only accepted in Auto mode. DataHub backend:
     degrees true, ramped on the wire.
+
+    One entry may change the course by at most MAX_DIAL_STEP degrees: the
+    dashboard box commits whatever has been typed when it loses focus, so
+    "23" on the way to "235" must not become a 140 degree turn. Larger course
+    changes go through the set_heading service, which is deliberate and
+    uncapped.
     """
 
     _attr_icon = "mdi:compass-rose"
@@ -45,7 +55,13 @@ class TargetHeadingNumber(AutopilotEntity, NumberEntity):
     @property
     def native_value(self) -> float | None:
         target = self._engine.target
-        return round(target) if target is not None else None
+        # Wrap after rounding: 359.7 reads 0 (the p70 shows 000), never 360,
+        # which is above this entity's own maximum.
+        return round(target) % 360 if target is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._engine.async_set_target(value)
+        # number.set_value lets NaN through (NaN is neither below min nor
+        # above max), and a NaN on the wire becomes "steer 000".
+        if not math.isfinite(value):
+            raise ServiceValidationError("The heading must be a finite number")
+        await self._engine.async_set_target(value, max_delta=MAX_DIAL_STEP)

@@ -1,22 +1,56 @@
 engage:
   name: Engage
   description: >-
-    Engage the pilot. Signal K backend: puts the pilot in Auto (it locks the
-    current heading itself). DataHub backend: locks the current heading and
-    starts streaming the synthetic route (pilot must be in Track on the p70).
+    Engage the pilot. Signal K backend: puts the pilot in Auto from Standby
+    (it locks the current heading itself); does nothing if it is already in
+    Auto and refuses to change the mode if it is steering in Wind or Track.
+    DataHub backend: locks the current heading and starts streaming the
+    synthetic route (pilot must be in Track on the p70).
+  fields:
+    config_entry_id:
+      name: Autopilot remote
+      description: >-
+        Which autopilot remote this command is for. Only needed when more than
+        one is set up (for example a Signal K remote next to a legacy DataHub
+        one): then every service except Disengage refuses to guess.
+      required: false
+      selector:
+        config_entry:
+          integration: datahub_autopilot
 
 disengage:
   name: Disengage
   description: >-
     Disengage. Signal K backend: puts the pilot in STANDBY — the helm must be
-    attended immediately. DataHub backend: stops streaming the route.
+    attended immediately; always sent, even when the pilot state is unknown.
+    It succeeds only when the pilot itself reports Standby after the command;
+    otherwise the error says whether the command went out ("Standby was sent
+    but is NOT confirmed"). Until it returns, every other command to that
+    remote is refused. DataHub backend: stops streaming the route. Never
+    rejected for its data or its target: a target, extra fields or an empty
+    remote are ignored. With several remotes set up and none named, or with
+    a remote named that is not loaded (the id of a deleted entry; the log
+    then has a warning), ALL loaded remotes are disengaged.
+  fields:
+    config_entry_id:
+      name: Autopilot remote
+      description: >-
+        Which autopilot remote this command is for. Only needed when more than
+        one is set up (for example a Signal K remote next to a legacy DataHub
+        one): then every service except Disengage refuses to guess.
+      required: false
+      selector:
+        config_entry:
+          integration: datahub_autopilot
 
 set_heading:
   name: Set heading
   description: >-
-    Set the locked heading to an absolute course. Signal K backend: degrees
-    magnetic (what the p70 shows), pilot must be in Auto. DataHub backend:
-    degrees true, ramped on the wire.
+    Set the locked heading to an absolute course, however large the turn.
+    Signal K backend: degrees magnetic (what the p70 shows), pilot must be in
+    Auto; succeeds when the pilot reports the new locked heading. If another
+    course command is still running after 2 s, nothing is sent and the call
+    fails. DataHub backend: degrees true, ramped on the wire.
   fields:
     heading:
       name: Heading
@@ -30,17 +64,33 @@ set_heading:
           step: 1
           unit_of_measurement: "°"
           mode: box
+    config_entry_id:
+      name: Autopilot remote
+      description: >-
+        Which autopilot remote this command is for. Only needed when more than
+        one is set up (for example a Signal K remote next to a legacy DataHub
+        one): then every service except Disengage refuses to guess.
+      required: false
+      selector:
+        config_entry:
+          integration: datahub_autopilot
 
 adjust_heading:
   name: Adjust heading
   description: >-
     Nudge the course by a relative amount — with Signal K this is the real
-    Raymarine ±1/±10 keypress. Negative turns to port, positive to starboard.
-    Pilot must be engaged (Auto or Wind mode on Signal K).
+    Raymarine ±1/±10 keypress, repeated as needed. Negative turns to port,
+    positive to starboard. Pilot must be engaged (Auto or Wind mode on Signal
+    K). Success means the keys were sent; if a sequence stops part-way the
+    error says how much was applied. Whole degrees: a fraction is rounded to
+    the nearest degree (halves away from zero, so 0.5 is one degree), and an
+    amount of less than half a degree is refused. If another course command
+    is still running after 2 s, nothing is sent and the call fails.
   fields:
     degrees:
       name: Degrees
-      description: Relative change in degrees (port negative, starboard positive).
+      description: >-
+        Relative change in whole degrees (port negative, starboard positive).
       required: true
       example: -10
       selector:
@@ -50,16 +100,30 @@ adjust_heading:
           step: 1
           unit_of_measurement: "°"
           mode: box
+    config_entry_id:
+      name: Autopilot remote
+      description: >-
+        Which autopilot remote this command is for. Only needed when more than
+        one is set up (for example a Signal K remote next to a legacy DataHub
+        one): then every service except Disengage refuses to guess.
+      required: false
+      selector:
+        config_entry:
+          integration: datahub_autopilot
 
 tack:
   name: Tack
   description: >-
-    Tack the boat through the wind (Signal K backend only; pilot in Auto or
-    Wind mode). Equivalent to pressing both course keys on the p70.
+    Auto-tack (Signal K backend only; pilot in Auto or Wind mode): the p70's
+    two-key tack. The direction is the way the boat turns. Success means the
+    keys were sent. If another course command is still running after 2 s,
+    nothing is sent and the call fails.
   fields:
     direction:
       name: Direction
-      description: Which way to tack.
+      description: >-
+        Which way the boat turns: port (the -1 and -10 keys together) or
+        starboard (the +1 and +10 keys).
       required: true
       example: port
       selector:
@@ -67,9 +131,31 @@ tack:
           options:
             - port
             - starboard
+    config_entry_id:
+      name: Autopilot remote
+      description: >-
+        Which autopilot remote this command is for. Only needed when more than
+        one is set up (for example a Signal K remote next to a legacy DataHub
+        one): then every service except Disengage refuses to guess.
+      required: false
+      selector:
+        config_entry:
+          integration: datahub_autopilot
 
 advance_waypoint:
   name: Advance waypoint
   description: >-
-    Confirm a waypoint advance / track prompt (Signal K backend only) — the
-    wire equivalent of pressing TRACK again on the p70.
+    Sends the Raymarine "advance waypoint" command (Signal K backend only).
+    Accepted only while the pilot is live in Track mode: in any other mode,
+    or while the pilot's data is stale, nothing is sent and the call fails.
+  fields:
+    config_entry_id:
+      name: Autopilot remote
+      description: >-
+        Which autopilot remote this command is for. Only needed when more than
+        one is set up (for example a Signal K remote next to a legacy DataHub
+        one): then every service except Disengage refuses to guess.
+      required: false
+      selector:
+        config_entry:
+          integration: datahub_autopilot

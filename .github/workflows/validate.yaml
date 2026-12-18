@@ -23,6 +23,7 @@ jobs:
           # Personal custom repository: not submitted to home-assistant/brands.
           ignore: brands
 
+  # Pure unit tests (unit conversion, NMEA): nothing but pytest needed.
   tests:
     runs-on: ubuntu-latest
     steps:
@@ -31,4 +32,56 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest
-      - run: python -m pytest tests/ -v
+      - run: python -m pytest tests/ -v --ignore=tests/ha
+
+  # The integration inside a real Home Assistant core, against fake Signal K
+  # and DataHub servers on 127.0.0.1 (tests/ha). The test plugin pins the
+  # Home Assistant version. From 2026.12 that plugin is Home Assistant's own
+  # pytest-homeassistant (requirements-test.txt); older versions use
+  # pytest-homeassistant-custom-component, whose last release is for 2026.10.
+  # 2024.6 is the minimum the integration declares (hacs.json). The two oldest
+  # need josepy<2: their Home Assistant pulls in an acme that imports a name
+  # josepy 2 removed, and nothing in them caps josepy.
+  tests-ha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "Home Assistant 2026.12 / Python 3.14"
+            python-version: "3.14"
+            requirements: "-r requirements-test.txt"
+          - name: "Home Assistant 2026.10 / Python 3.14"
+            python-version: "3.14"
+            requirements: "pytest-homeassistant-custom-component==0.13.375"
+          - name: "Home Assistant 2025.4 / Python 3.13"
+            python-version: "3.13"
+            requirements: "pytest-homeassistant-custom-component==0.13.236 'josepy<2'"
+          - name: "Home Assistant 2024.6 / Python 3.12"
+            python-version: "3.12"
+            requirements: "pytest-homeassistant-custom-component==0.13.136 'josepy<2'"
+          # The newest Home Assistant there is, NOT pinned. The entries above
+          # can only notice a change in aiohttp when somebody raises a pin;
+          # this one notices when a new release no longer hands a request its
+          # connection, which is what withdrawing a command that was given up
+          # on depends on (tests/ha/test_12_withdrawn_put.py, "THE CANARY").
+          # The cause is then upstream, so on a push or a pull request its
+          # failure does not block; the weekly run fails on it, and that is
+          # how the maintainer hears of it. Raise the Python version here when
+          # Home Assistant raises its minimum (pip otherwise keeps installing
+          # the last release that still supports this one).
+          - name: "Home Assistant latest / Python 3.14"
+            python-version: "3.14"
+            requirements: "--upgrade pytest-homeassistant pytest-timeout"
+            latest: true
+    name: tests-ha (${{ matrix.name }})
+    continue-on-error: ${{ matrix.latest == true && github.event_name != 'schedule' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install ${{ matrix.requirements }}
+      - run: python -c "import aiohttp, homeassistant.const as ha; print('Home Assistant', ha.__version__, '/ aiohttp', aiohttp.__version__)"
+      - run: python -m pytest tests/ha -q

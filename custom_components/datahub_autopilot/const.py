@@ -20,10 +20,22 @@ CONF_PORT = "port"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
 CONF_SSL = "ssl"
+# Verify the server certificate when SSL is on. Signal K's built-in SSL uses a
+# self-signed certificate, so this must be switchable off for it to work.
+CONF_VERIFY_SSL = "verify_ssl"
 DEFAULT_SK_HOST = "venus.local"
 DEFAULT_SK_PORT = 3000
 # Pilot states reported by signalk-autopilot (from Raymarine PGN 65379)
 PILOT_STATES = ["standby", "auto", "wind", "route"]
+# Mirrored pilot data older than this (seconds, by the server's own timestamps)
+# is not shown: Signal K replays its cache on subscribe and never expires it,
+# so without this a pilot that was switched off yesterday still reads "Auto".
+STALE_AFTER = 10.0
+# Largest change (degrees, shortest way round) the Target heading number entity
+# may command in one entry. The dashboard box commits a partly typed value when
+# it loses focus ("23" on the way to "235"); the set_heading service is the
+# deliberate, uncapped way to make a big course change.
+MAX_DIAL_STEP = 30
 
 # --- Options (all tunable after setup via Configure) ---
 CONF_UDP_PORT = "udp_port"
@@ -81,6 +93,7 @@ SERVICE_ADVANCE_WAYPOINT = "advance_waypoint"
 ATTR_HEADING = "heading"
 ATTR_DEGREES = "degrees"
 ATTR_DIRECTION = "direction"
+ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 
 # --- Events ---
 EVENT_ENGAGED = f"{DOMAIN}_engaged"

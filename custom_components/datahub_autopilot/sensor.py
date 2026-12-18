@@ -52,9 +52,8 @@ SENSORS: tuple[AutopilotSensorDescription, ...] = (
         native_unit_of_measurement=DEGREE,
         suggested_display_precision=0,
         value_fn=lambda engine: engine.target if engine.engaged else None,
-        available_fn=lambda engine: engine.connected
-        if engine.state_is_mirrored
-        else True,
+        # Mirrored backend: only while the pilot's own state is fresh.
+        available_fn=lambda engine: engine.pilot_live,
         attributes_fn=_locked_heading_attrs,
     ),
     AutopilotSensorDescription(
@@ -65,7 +64,7 @@ SENSORS: tuple[AutopilotSensorDescription, ...] = (
         value_fn=lambda engine: engine.pilot_state
         if engine.pilot_state in PILOT_STATES
         else None,
-        available_fn=lambda engine: engine.connected,
+        available_fn=lambda engine: engine.pilot_live,
         exists_fn=lambda engine: engine.supports_pilot_state,
     ),
     AutopilotSensorDescription(
@@ -84,6 +83,8 @@ SENSORS: tuple[AutopilotSensorDescription, ...] = (
         icon="mdi:navigation",
         native_unit_of_measurement=DEGREE,
         suggested_display_precision=0,
+        # Boat data stays available while the link is up; a value that has
+        # gone stale reads unknown rather than keeping its last number.
         value_fn=lambda engine: engine.heading,
         available_fn=lambda engine: engine.connected,
     ),

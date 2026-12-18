@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from typing import Any
 
@@ -21,7 +22,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
@@ -42,7 +43,8 @@ from .const import (
     MAX_RAMP_RATE,
     SIGNAL_UPDATE,
 )
-from .nmea import build_route_sentences, parse_line, ramp_toward
+from .convert import round_half_away
+from .nmea import build_route_sentences, parse_line, ramp_toward, shortest_delta
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,6 +68,13 @@ class AutopilotEngine:
     state_is_mirrored = False
     # Pilot mode is unknowable over the DataHub (it only converts route data)
     pilot_state: str | None = None
+    # The Signal K backend reports whether its mirror of the pilot is fresh
+    # (pilot_live), whether credentials were refused (auth_error) and whether
+    # the connection may send commands (write_access). This engine owns its
+    # engaged state, so for the shared entity code it is always "live".
+    pilot_live = True
+    auth_error: str | None = None
+    write_access = True
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
@@ -189,10 +198,34 @@ class AutopilotEngine:
     async def async_disengage(self, reason: str = "user", auto: bool = False) -> None:
         self.disengage(reason, auto)
 
-    async def async_adjust(self, delta: int) -> None:
-        self.adjust(delta)
+    async def async_adjust(self, delta: float) -> None:
+        """Nudge the locked heading; rounded like the Signal K backend does."""
+        if not math.isfinite(delta):
+            raise ServiceValidationError("The adjustment must be a finite number")
+        whole = round_half_away(delta)
+        if whole == 0 and delta != 0:
+            raise ServiceValidationError(
+                f"An adjustment of {delta:g}° is less than half a degree: the "
+                "locked heading moves in whole degrees, so nothing was changed"
+            )
+        self.adjust(whole)
 
-    async def async_set_target(self, heading: float) -> None:
+    async def async_set_target(
+        self, heading: float, max_delta: float | None = None
+    ) -> None:
+        """Set the locked heading; ``max_delta`` caps the change (number entity)."""
+        if not math.isfinite(heading):
+            raise ServiceValidationError("The heading must be a finite number")
+        if max_delta is not None:
+            self._require_engaged()
+            assert self.target is not None
+            change = abs(shortest_delta(round(heading) % 360, self.target))
+            if change > max_delta:
+                raise ServiceValidationError(
+                    f"Refusing a {change:.0f}° change from the Target heading "
+                    f"dial (limit {max_delta:.0f}° per entry): use the "
+                    "set_heading service for a larger course change"
+                )
         self.set_target(heading)
 
     async def async_tack(self, direction: str) -> None:
@@ -241,6 +274,12 @@ class AutopilotEngine:
         self.hass.bus.async_fire(
             EVENT_ENGAGED,
             {"entry_id": self.entry_id, "heading": self.target, "source": source},
+        )
+        # A standing "stopped streaming: take the helm" alert from an earlier
+        # auto-disengage is no longer true once the stream is running again.
+        # (Dismissing an id that does not exist is harmless.)
+        persistent_notification.async_dismiss(
+            self.hass, f"{DOMAIN}_{self.entry_id}_auto_disengage"
         )
         self.async_dispatch()
 

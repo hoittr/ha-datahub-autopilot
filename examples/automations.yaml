@@ -1,11 +1,23 @@
 # Marine Autopilot Remote — example automations & scripts.
 # Replace notify.mobile_app_YOUR_PHONE with your own notify service, and adjust
 # entity ids if you named the integration something other than "Autopilot remote".
+#
+# Upgrading from v1: delete the v1 example automations first, above all
+# "disengage when stationary". On the Signal K backend
+# datahub_autopilot.disengage puts the pilot in STANDBY (README, "Upgrading
+# from v1").
+#
+# With more than one autopilot remote set up (for example a leftover DataHub
+# entry next to Signal K), every datahub_autopilot.* call below refuses to
+# guess. Add the remote's entry id to the data of each call; a template finds
+# it from one of the remote's entities:
+#   config_entry_id: "{{ config_entry_id('switch.autopilot_remote_steering') }}"
 
 automation:
   # 1) Phone alert whenever the pilot drops to Standby / streaming stops —
   #    whether from HA, the p70's own Standby button, or (DataHub backend) a
   #    watchdog. On the water, an unexpected disengage means take the helm.
+  #    The last heading is left out when the pilot never reported one.
   - alias: "Autopilot remote: pilot disengaged"
     trigger:
       - platform: event
@@ -15,8 +27,9 @@ automation:
         data:
           title: "⚠️ Pilot disengaged"
           message: >-
-            {{ trigger.event.data.reason }} (last heading
-            {{ trigger.event.data.last_heading }}°). Check the helm.
+            {% set last = trigger.event.data.get('last_heading') %}{{
+            trigger.event.data.reason }}{{ ' (last heading %s°)' % last
+            if last is number else '' }}. Check the helm.
           data:
             push:
               sound:
@@ -24,7 +37,8 @@ automation:
                 critical: 1
                 volume: 1.0
 
-  # 2) Confirmation ping when the pilot engages (from HA or the p70).
+  # 2) Confirmation ping when the pilot engages (from HA or the p70). The
+  #    heading is missing when the pilot has not reported its lock within 2 s.
   - alias: "Autopilot remote: pilot engaged"
     trigger:
       - platform: event
@@ -33,56 +47,74 @@ automation:
       - service: notify.mobile_app_YOUR_PHONE
         data:
           message: >-
-            Pilot engaged — locked {{ trigger.event.data.heading }}°
+            {% set heading = trigger.event.data.get('heading') %}Pilot engaged{{
+            ' — locked %s°' % heading if heading is number else '' }}
             ({{ trigger.event.data.source }}).
 
-  # 3) Warn when the link to Signal K / the DataHub drops while engaged.
-  - alias: "Autopilot remote: link lost while engaged"
+  # 3) Warn when the remote goes blind while the pilot is steering (Signal K
+  #    backend): the Steering switch goes from "on" to "unavailable" when the
+  #    link to Signal K drops or the pilot's data is more than 10 s old. (A
+  #    condition on the switch being "on" would never be true here: it is
+  #    already unavailable.) No event fires for this, so the two automations
+  #    above stay quiet. The remote cannot tell the causes apart: a dropped
+  #    link or a bus fault, with the pilot steering on, looks exactly like a
+  #    pilot that has lost power, with nobody steering. So the message claims
+  #    neither. On the DataHub backend the switch never goes unavailable:
+  #    there a lost feed ends in a watchdog disengage, which is automation 1.
+  - alias: "Autopilot remote: pilot out of sight while engaged"
     trigger:
       - platform: state
-        entity_id: binary_sensor.autopilot_remote_data_link
-        to: "off"
-        for: "00:00:10"
-    condition:
-      - condition: state
         entity_id: switch.autopilot_remote_steering
-        state: "on"
+        from: "on"
+        to: "unavailable"
+        for: "00:00:10"
     action:
       - service: notify.mobile_app_YOUR_PHONE
         data:
-          title: "⚠️ Autopilot remote link lost"
+          title: "⚠️ Autopilot remote is blind"
           message: >-
-            Lost contact with the autopilot bridge. The pilot keeps steering
-            its locked heading, but the remote is blind — use the p70.
+            The remote can no longer see the pilot. It may or may not still be
+            steering: go to the helm now.
 
 script:
-  # Voice steering: expose these to Assist / Google / Alexa.
+  # Voice steering: expose these to Assist / Google / Alexa. They call the
+  # adjust_heading service rather than pressing the button entities: a press on
+  # an unavailable button (pilot in Standby, link down) is skipped without a
+  # word, while the service reports why nothing was sent. Success means the key
+  # was sent: the pilot does not acknowledge a keypress.
+  # Do NOT expose the Steering switch or the Standby button to a voice
+  # assistant (README, safety section).
   helm_port_ten:
     alias: "Port ten"
     sequence:
-      - service: button.press
-        target:
-          entity_id: button.autopilot_remote_port_10
+      - service: datahub_autopilot.adjust_heading
+        data:
+          degrees: -10
   helm_port_one:
     alias: "Port one"
     sequence:
-      - service: button.press
-        target:
-          entity_id: button.autopilot_remote_port_1
+      - service: datahub_autopilot.adjust_heading
+        data:
+          degrees: -1
   helm_starboard_one:
     alias: "Starboard one"
     sequence:
-      - service: button.press
-        target:
-          entity_id: button.autopilot_remote_starboard_1
+      - service: datahub_autopilot.adjust_heading
+        data:
+          degrees: 1
   helm_starboard_ten:
     alias: "Starboard ten"
     sequence:
-      - service: button.press
-        target:
-          entity_id: button.autopilot_remote_starboard_10
+      - service: datahub_autopilot.adjust_heading
+        data:
+          degrees: 10
 
-  # Tack through the wind (Signal K backend only).
+  # Auto-tack, the p70's two-key tack (Signal K backend only; pilot in Auto or
+  # Wind). The direction is the way the bow turns: "port" sends the -1 and -10
+  # keys together. It is a tack only if the wind is on that side; the other
+  # side asks the pilot to turn away from the wind. Nothing checks the wind,
+  # and a misheard voice command is a large turn: think twice before exposing
+  # these two.
   helm_tack_port:
     alias: "Tack to port"
     sequence:
@@ -97,6 +129,8 @@ script:
           direction: starboard
 
   # Dial a specific course (Signal K: degrees magnetic, pilot in Auto).
+  # set_heading has no limit on the size of the turn: steering 240, a misheard
+  # "steer course 23" for 235 is a 143 degree turn.
   helm_steer_course:
     alias: "Steer course"
     fields:
