@@ -44,6 +44,8 @@ async def test_datahub_entities_and_engage_cycle(hass: HomeAssistant, datahub) -
 
     await hass.services.async_call("switch", "turn_on", {"entity_id": SWITCH}, blocking=True)
     assert st(hass, SWITCH) == "on" and st(hass, LOCKED) == "90"
+    # The listener runs one loop turn after the service call returns.
+    await wait_for(lambda: len(engaged) >= 1, timeout=3, what="engaged event")
     assert len(engaged) == 1 and engaged[0].data["heading"] == 90
     await wait_for(lambda: any(s[3:6] == "APB" for s in datahub.udp_received), timeout=3,
                    what="route sentences on UDP")
