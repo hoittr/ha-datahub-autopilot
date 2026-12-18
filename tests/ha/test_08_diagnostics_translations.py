@@ -14,7 +14,7 @@ from homeassistant.setup import async_setup_component
 
 from helpers import (
     BOAT_HEADING, DOMAIN, LINK, LOCKED, NUMBER, PILOT_STATE, PORT_1, PORT_10, REPO, RUDDER, SOG,
-    STANDBY, STBD_1, STBD_10, SWITCH, in_auto, setup_sk,
+    STANDBY, STBD_1, STBD_10, SWITCH, in_auto, setup_sk, wait_for,
 )
 
 USERS = {"ha": {"password": "s3cret-pw", "type": "readwrite"}}
@@ -84,6 +84,10 @@ async def test_diagnostics_show_why_the_link_is_down(hass: HomeAssistant, boat,
                                                      hass_client) -> None:
     boat.sk.enable_security(users=USERS)
     entry = await setup_sk(hass, boat, username="ha", password="wrong", wait_connected=False)
+    # The sign-in runs in the engine's own background task: until Signal K has
+    # answered it, there is no refusal for the diagnostics to show.
+    await wait_for(lambda: entry.runtime_data.auth_error is not None,
+                   what="the refused sign-in recorded")
     assert await async_setup_component(hass, "diagnostics", {})
     client = await hass_client()
     resp = await client.get(f"/api/diagnostics/config_entry/{entry.entry_id}")

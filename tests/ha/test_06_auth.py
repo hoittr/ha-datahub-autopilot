@@ -238,6 +238,8 @@ async def test_secured_server_without_credentials_is_not_shown_as_connected_and_
     for _ in range(15):
         await settle(hass, 0.1)
         seen.append((st(hass, LINK), st(hass, SWITCH)))
+    # (three attempts fit into those 1.5 s on an idle machine only)
+    await wait_for(lambda: len(boat.sk.ws_connect_log) >= 3, what="a third attempt")
     assert engine.pilot_state is None             # nothing was ever delivered
     assert set(seen) == {("off", "unavailable")}, set(seen)
     assert engine.connected is False
@@ -253,6 +255,8 @@ async def test_secured_server_without_credentials_is_not_shown_as_connected_and_
     # the owner allows read-only access: the mirror comes up by itself, commands do not
     boat.sk.allow_readonly = True
     await wait_for(lambda: engine.connected, timeout=3, what="connected read-only")
+    # (`connected` flips before the engine has subscribed: the pilot's data follows)
+    await wait_for(lambda: st(hass, SWITCH) == "on", what="pilot state on the read-only stream")
     await settle(hass, 0.3)
     assert (st(hass, LINK), st(hass, SWITCH)) == ("on", "on")
     assert engine.auth_error is None and engine.write_access is False
@@ -330,6 +334,8 @@ async def test_wrong_password_recovers_when_it_is_corrected(
     assert len(warnings) == 1, f"one warning per outage, not per attempt: {warnings}"
     boat.sk.users["ha"]["password"] = "s3cret"     # the owner sets it back on the server
     await wait_for(lambda: engine.connected, timeout=3, what="connected")
+    await wait_for(lambda: st(hass, SWITCH) == "on",
+                   what="pilot state replayed on the new connection")
     await settle(hass, 0.2)
     assert engine.auth_error is None
     assert st(hass, SWITCH) == "on"
@@ -436,6 +442,8 @@ async def test_stream_recovers_after_token_expiry(hass: HomeAssistant, boat, fas
     boat.pilot.publish_state()                    # next verify -> token expired -> socket ended
     await wait_for(lambda: not entry.runtime_data.connected, what="socket ended by server")
     await wait_for(lambda: entry.runtime_data.connected, timeout=5, what="re-login + reconnect")
+    await wait_for(lambda: st(hass, SWITCH) == "on",
+                   what="pilot state replayed on the new connection")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "on"
     statuses = [(r["accepted"], r.get("status")) for r in boat.sk.ws_connect_log]
@@ -467,6 +475,10 @@ async def test_token_expiry_does_not_cost_an_outage(hass: HomeAssistant, boat, m
     boat.pilot.publish_state()                    # first verifyWS just records the time
     await asyncio.sleep(0.6)                      # up "for a while"
     boat.sk.expire_all_tokens()
+    # (the plugin's echo of the publish above passes through verifyWS too: had
+    # it come late, the interval would be counted from it and the publish
+    # below would not be checked at all)
+    boat.sk.ws_verify_due()
     t0 = time.monotonic()
     boat.pilot.publish_state()                    # next verify -> token expired -> socket ended
     # (the gap is too short to be caught by polling `connected`)
@@ -476,6 +488,8 @@ async def test_token_expiry_does_not_cost_an_outage(hass: HomeAssistant, boat, m
         timeout=1.5, what="re-login + reconnect at once",
     )
     assert time.monotonic() - t0 < 1.5
+    await wait_for(lambda: st(hass, SWITCH) == "on",
+                   what="pilot state replayed on the new connection")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "on"
     assert [r["ok"] for r in boat.sk.login_log] == [True, True]

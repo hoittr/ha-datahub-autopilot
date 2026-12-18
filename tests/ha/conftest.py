@@ -73,8 +73,16 @@ if HAVE_HA:
             pass
 
     @pytest.fixture(autouse=True)
-    def auto_enable_custom_integrations(enable_custom_integrations):
-        """Let Home Assistant load custom_components/datahub_autopilot."""
+    def auto_enable_custom_integrations(
+        closed_websocket_heartbeat_timers, enable_custom_integrations
+    ):
+        """Let Home Assistant load custom_components/datahub_autopilot.
+
+        ``closed_websocket_heartbeat_timers`` is named first on purpose. This
+        fixture is what brings ``hass`` into every test, and pytest sets up a
+        fixture's arguments in the order they are written: the sweep has to
+        exist before Home Assistant does in order to be torn down after it.
+        """
         yield
 
     @pytest.fixture(autouse=True)
@@ -91,7 +99,10 @@ if HAVE_HA:
         Only that one case is forgiven: a heartbeat timer of a socket that is
         still open (a leaked connection), and every other timer, still fail.
         Depends on ``verify_cleanup`` so that it is torn down just before it,
-        after Home Assistant has stopped.
+        and is requested by ``auto_enable_custom_integrations`` ahead of
+        ``hass`` so that it is torn down after Home Assistant has stopped:
+        the engine closes its last socket while stopping, and a sweep before
+        that would miss the timer that close leaves behind.
         """
         import aiohttp
 
@@ -145,6 +156,38 @@ if HAVE_HA:
 
         monkeypatch.setattr(signalk, "AUTH_RETRY_DELAY", 0.3)
         return 0.3
+
+    @pytest.fixture
+    def key_sends(hass, monkeypatch: pytest.MonkeyPatch) -> list[tuple[float, float]]:
+        """One ``(stamped, sent)`` pair of ``time.monotonic()`` values per keypress.
+
+        ``stamped`` is the moment the integration paces the next key from (its
+        ``_last_keypress``), ``sent`` the moment it handed the key to its
+        socket. Check them with ``helpers.assert_keys_paced``.
+
+        Why not the times the fake server received the keys: an arrival is the
+        send plus that key's transit, and on a loaded machine two transits
+        differ by more than the few milliseconds a spacing check can allow.
+        Even stamp-to-send, a handful of lines with no await in between, is
+        stretched by milliseconds now and then (a garbage collection, the
+        process losing its core). The stamps are the only clock the pacing is
+        exact on.
+        """
+        import time
+
+        import aiohttp
+
+        pairs: list[tuple[float, float]] = []
+        real = aiohttp.ClientWebSocketResponse.send_json
+
+        async def send_json(self, data, *args, **kwargs):
+            if isinstance(data, dict) and "put" in data:
+                (entry,) = hass.config_entries.async_entries("datahub_autopilot")
+                pairs.append((entry.runtime_data._last_keypress, time.monotonic()))
+            return await real(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(aiohttp.ClientWebSocketResponse, "send_json", send_json)
+        return pairs
 
     @pytest.fixture
     def short_stale(monkeypatch: pytest.MonkeyPatch) -> float:

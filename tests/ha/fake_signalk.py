@@ -268,6 +268,7 @@ class FakeSignalK:
     async def stop(self) -> None:
         await self.drop_ws()
         if self._runner is not None:
+            await self._stop_accepting()
             await self._runner.cleanup()
             self._runner = None
         # A handler whose connection was aborted under it (a fault-injection
@@ -281,6 +282,33 @@ class FakeSignalK:
         if orphans:
             await asyncio.gather(*orphans, return_exceptions=True)
             # (one more turn of the loop for aiohttp's own wrapper task)
+            await asyncio.sleep(0)
+
+    async def _stop_accepting(self) -> None:
+        """Take the listening sockets off the loop before the server closes.
+
+        asyncio accepts a connection in one loop turn and gives it its
+        transport, and its place in the Server, in a task that runs in the
+        next. A ``Server.close()`` between the two makes that task fail an
+        assertion inside asyncio ("Error on transport creation for incoming
+        connection"), and Home Assistant's test harness fails the test that
+        is being torn down for it. Home Assistant is still running when a
+        fake server stops, and may be connecting at that very moment.
+
+        So: no further accept from here on, and three turns for the
+        connections already accepted (transport, ``connection_made``, the
+        handler's first step). No I/O is involved in those, so the count is
+        exact, not a guess. What the kernel has queued and nobody accepted is
+        reset when the socket closes: to the client, a server that went away.
+        """
+        assert self._runner is not None
+        loop = asyncio.get_running_loop()
+        for site in self._runner.sites:
+            # (aiohttp keeps a site's asyncio Server in a private attribute)
+            server = site._server  # noqa: SLF001
+            for sock in server.sockets if server is not None else ():
+                loop.remove_reader(sock.fileno())
+        for _ in range(3):
             await asyncio.sleep(0)
 
     async def restart(self) -> None:
@@ -492,6 +520,17 @@ class FakeSignalK:
     def expire_all_tokens(self) -> None:
         for info in self.tokens.values():
             info["expires"] = time.monotonic() - 1
+
+    def ws_verify_due(self) -> None:
+        """The next delta re-checks every open stream, whenever each was last checked.
+
+        "A minute has passed since verifyWS last looked", said outright: the
+        real interval starts with whichever delta the server happened to check
+        a socket on last (the plugin's late echo of a value is one too), so a
+        test that only waits it out depends on when that delta came through.
+        """
+        for client in self.ws_clients:
+            client.last_verify = time.monotonic() - self.ws_verify_interval - 1.0
 
     @staticmethod
     def _token_from_headers(request: web.Request) -> str | None:

@@ -16,8 +16,8 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from fake_signalk import PATH_STATE, PATH_TARGET
 from helpers import (
     DOMAIN, LINK, LOCKED, NUMBER, PORT_1, PORT_10, SK_PREFIX, STBD_1, STBD_10, SWITCH,
-    capture_events, in_auto, integration_log, live, rest_puts, setup_sk, settle, st, wait_for,
-    ws_puts,
+    assert_keys_paced, capture_events, in_auto, integration_log, live, rest_puts, setup_sk,
+    settle, st, wait_for, ws_puts,
 )
 from tcp_proxy import TcpProxy
 
@@ -488,6 +488,7 @@ async def test_disengage_is_never_rejected_for_its_data(hass: HomeAssistant, boa
     )
     for data in cases:
         boat.pilot.p70_set_mode("auto")
+        await wait_for(lambda: st(hass, SWITCH) == "on", what="switch on")
         await settle(hass, 0.1)
         assert st(hass, SWITCH) == "on"
         await call(hass, DOMAIN, "disengage", data)
@@ -563,8 +564,8 @@ async def test_buttons_send_the_expected_keystroke(hass: HomeAssistant, boat, bu
         (9.4, ["+1"] * 9),
     ],
 )
-async def test_adjust_heading_decomposes_into_keypresses(hass: HomeAssistant, boat, degrees,
-                                                        keys) -> None:
+async def test_adjust_heading_decomposes_into_keypresses(hass: HomeAssistant, boat, key_sends,
+                                                        degrees, keys) -> None:
     in_auto(boat, 100.0)
     await setup_sk(hass, boat)
     t0 = time.monotonic()
@@ -574,8 +575,7 @@ async def test_adjust_heading_decomposes_into_keypresses(hass: HomeAssistant, bo
     assert rest_puts(boat) == []
     if len(keys) > 1:
         assert elapsed >= 0.3 * (len(keys) - 1) - 0.05
-        times = [p["t"] for p in boat.sk.put_log]
-        assert min(b - a for a, b in zip(times, times[1:])) >= 0.29
+        assert_keys_paced(key_sends, len(keys))
     await settle(hass, 0.1)
     assert round(boat.pilot.locked_deg) == (100 + sum(int(key) for key in keys)) % 360
 
@@ -608,7 +608,7 @@ async def test_adjust_heading_180_is_eighteen_presses(hass: HomeAssistant, boat)
     assert round(boat.pilot.locked_deg) == 280
 
 
-async def test_concurrent_adjustments_all_arrive(hass: HomeAssistant, boat) -> None:
+async def test_concurrent_adjustments_all_arrive(hass: HomeAssistant, boat, key_sends) -> None:
     """Three at once: every key arrives, and the sequences do not interleave."""
     in_auto(boat, 100.0)
     await setup_sk(hass, boat)
@@ -622,15 +622,14 @@ async def test_concurrent_adjustments_all_arrive(hass: HomeAssistant, boat) -> N
     joined = " ".join(keys)
     assert "+10 +1 +1" in joined and "-1 -1 -1" in joined, f"sequences interleaved: {keys}"
     # 0.3 s between ANY two keys, also where one sequence follows another
-    times = [p["t"] for p in boat.sk.put_log]
-    assert min(b - a for a, b in zip(times, times[1:])) >= 0.29
+    assert_keys_paced(key_sends, len(keys))
     await settle(hass, 0.1)
     assert round(boat.pilot.locked_deg) == 119
 
 
 async def test_quick_taps_are_spaced_like_the_presses_of_one_sequence(hass: HomeAssistant,
-                                                                   boat) -> None:
-    """Three taps on +1 and a tack, fired together: 0.3 s apart on the bus."""
+                                                                   boat, key_sends) -> None:
+    """Three taps on +1 and a tack, fired together: sent 0.3 s apart."""
     in_auto(boat, 100.0)
     await setup_sk(hass, boat)
     t0 = time.monotonic()
@@ -641,9 +640,8 @@ async def test_quick_taps_are_spaced_like_the_presses_of_one_sequence(hass: Home
         call(hass, DOMAIN, "tack", {"direction": "port"}),
     )
     assert sorted(boat.pilot.keys()) == ["+1", "+1", "+1", "-1-10"]
-    times = [p["t"] for p in boat.sk.put_log]
-    assert len(times) == 4
-    assert min(b - a for a, b in zip(times, times[1:])) >= 0.29
+    assert len(boat.sk.put_log) == 4
+    assert_keys_paced(key_sends, 4)
     # ... and a lone press is not delayed
     await asyncio.sleep(0.35)
     t0 = time.monotonic()
@@ -866,10 +864,15 @@ async def test_disengage_ends_a_course_change_waiting_for_its_confirmation(
     boat.plugin.verify_interval = 0.2
     in_auto(boat, 100.0)
     live(boat)
-    await setup_sk(hass, boat)
+    entry = await setup_sk(hass, boat)
     boat.pilot.obeys_heading = False
     course = hass.async_create_task(call_err(hass, DOMAIN, "set_heading", {"heading": 235}))
     await wait_for(lambda: rest_puts(boat, PATH_TARGET) == [235.0], what="course PUT sent")
+    # That was the server's side: it has the request. The command is "waiting
+    # for its confirmation" only once the reply has reached the engine; a
+    # disengage before that ends it in another way, with another message.
+    await wait_for(lambda: entry.runtime_data._mirror_waiters,
+                   what="the course command waiting for the pilot's confirmation")
     queued = hass.async_create_task(call_err(hass, "button", "press", {"entity_id": STBD_10}))
     await asyncio.sleep(0.05)
     t0 = time.monotonic()
@@ -1258,6 +1261,7 @@ async def test_dial_is_refused_while_the_locked_heading_is_unknown(hass: HomeAss
     await setup_sk(hass, boat)
     boat.pilot.state = "auto"
     boat.pilot.publish_state()
+    await wait_for(lambda: st(hass, NUMBER) == "unknown", what="the dial available, with no value")
     await settle(hass, 0.1)
     assert st(hass, NUMBER) == "unknown"
     with pytest.raises(ServiceValidationError) as info:
@@ -1345,11 +1349,13 @@ async def test_advance_waypoint(hass: HomeAssistant, boat) -> None:
     test_13_refusals.py.)
     """
     in_auto(boat)
-    await setup_sk(hass, boat)
+    entry = await setup_sk(hass, boat)
     msg = await call_err(hass, DOMAIN, "advance_waypoint")
     assert msg == SK_PREFIX + "Pilot is in 'auto' — advancing a waypoint needs Track mode"
     assert boat.sk.put_log == [] and boat.pilot.commands == []
     boat.pilot.p70_set_mode("route")
+    # (the command below is refused for as long as the mirror still reads Auto)
+    await wait_for(lambda: entry.runtime_data.pilot_state == "route", what="mirror reads route")
     await settle(hass, 0.1)
     await call(hass, DOMAIN, "advance_waypoint")
     assert ws_puts(boat, ADVANCE) == [1]

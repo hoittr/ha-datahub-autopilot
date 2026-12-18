@@ -117,6 +117,7 @@ async def test_auto_disengage_notification_is_dismissed_by_the_next_engage(
     assert note in notes()
 
     # an engage that is refused leaves the alert standing
+    stale_timeout = engine.gps_stale_timeout
     engine.gps_stale_timeout = 0.3
     datahub.send_fix = False
     await wait_for(lambda: engine.fix_age is not None and engine.fix_age > 0.3, what="fix stale")
@@ -124,6 +125,10 @@ async def test_auto_disengage_notification_is_dismissed_by_the_next_engage(
         await hass.services.async_call(DOMAIN, "engage", {}, blocking=True)
     await hass.async_block_till_done()
     assert note in notes()
+    # (0.3 s was only to get a stale fix quickly. Left in force, the rest of
+    # the test would hang on the fake's 10 Hz feed never running 0.2 s late:
+    # one stall, and the watchdog disengages and raises the alert again.)
+    engine.gps_stale_timeout = stale_timeout
 
     datahub.send_fix = True
     await wait_for(lambda: engine.fix_age is not None and engine.fix_age < 0.2, what="fix back")

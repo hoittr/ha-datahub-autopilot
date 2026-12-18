@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from ha_plugin import MockConfigEntry
 
 from fake_signalk import Boat
@@ -132,6 +132,27 @@ def ws_puts(boat: Boat, path: str | None = None) -> list:
             if p["via"] == "ws" and (path is None or p["path"] == path)]
 
 
+def assert_keys_paced(key_sends: list[tuple[float, float]], count: int) -> None:
+    """``count`` keys were sent, each KEYPRESS_GAP after the one before.
+
+    ``key_sends`` is the fixture of that name. Two checks that together bound
+    what goes out on the wire:
+
+    - every key is stamped at least KEYPRESS_GAP after the previous stamp.
+      That is the pacing itself, on the integration's own clock, so it is
+      exact: the slack only covers the event loop's timer resolution;
+    - every key is handed to the socket as it is stamped. Nothing awaits in
+      between, so the allowance is only for a pause of the whole process.
+    """
+    from custom_components.datahub_autopilot.signalk import KEYPRESS_GAP
+
+    assert len(key_sends) == count
+    stamps = [stamped for stamped, _ in key_sends]
+    if count > 1:
+        assert min(b - a for a, b in zip(stamps, stamps[1:])) >= KEYPRESS_GAP - 0.001
+    assert all(0 <= sent - stamped < 0.1 for stamped, sent in key_sends), key_sends
+
+
 def st(hass: HomeAssistant, entity_id: str) -> str | None:
     state = hass.states.get(entity_id)
     return None if state is None else state.state
@@ -142,8 +163,20 @@ def all_states(hass: HomeAssistant) -> dict[str, str]:
 
 
 def capture_events(hass: HomeAssistant, event_type: str) -> list:
+    """Every event of this type from now on, in the order it is fired.
+
+    The listener is a ``@callback``, so Home Assistant runs it inside the
+    fire. A plain function would be handed to the executor instead: the event
+    would reach the list a thread hop later, after whatever fired it has
+    returned, and two events in no guaranteed order.
+    """
     events: list = []
-    hass.bus.async_listen(event_type, lambda e: events.append(e))
+
+    @callback
+    def record(event: Event) -> None:
+        events.append(event)
+
+    hass.bus.async_listen(event_type, record)
     return events
 
 

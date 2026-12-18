@@ -45,6 +45,18 @@ async def load(hass: HomeAssistant, config: dict) -> None:
     await hass.async_block_till_done()
 
 
+async def trigger_told(hass: HomeAssistant) -> None:
+    """Let the automations' triggers hear of the state change the test has just seen.
+
+    Home Assistant 2025.x hands a state change to the listeners tracking that
+    entity one loop turn after the state is written. A test that sees the new
+    state and moves the clock in the same turn finds the remote-blind alert's
+    ``for: 10 s`` timer not armed yet (or, with the link back, not dropped
+    yet): the jump then passes the timer by, or fires one that was about to go.
+    """
+    await hass.async_block_till_done()
+
+
 async def test_examples_load_without_errors(hass: HomeAssistant, boat, examples, caplog) -> None:
     config, _ = examples
     await setup_sk(hass, boat)
@@ -138,6 +150,7 @@ async def test_link_lost_alert_also_covers_a_silent_pilot(hass: HomeAssistant, b
     assert st(hass, SWITCH) == "on"
     await wait_for(lambda: st(hass, SWITCH) == "unavailable", timeout=4, what="pilot data stale")
     assert st(hass, LINK) == "on"
+    await trigger_told(hass)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
     await settle(hass, 0.1)
     assert len(sent) == 1 and sent[0]["title"] == "⚠️ Autopilot remote is blind"
@@ -151,6 +164,7 @@ async def test_link_lost_alert_stays_quiet_in_standby(hass: HomeAssistant, boat,
     assert st(hass, SWITCH) == "off"
     await boat.sk.stop()
     await wait_for(lambda: st(hass, SWITCH) == "unavailable", what="switch unavailable")
+    await trigger_told(hass)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
     await settle(hass, 0.1)
     assert sent == []
@@ -167,6 +181,7 @@ async def test_link_lost_alert_is_dropped_when_the_link_returns_in_time(
     await boat.sk.drop_ws()
     await wait_for(lambda: st(hass, SWITCH) == "unavailable", what="switch unavailable")
     await wait_for(lambda: st(hass, SWITCH) == "on", timeout=3, what="back")
+    await trigger_told(hass)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
     await settle(hass, 0.1)
     assert sent == []

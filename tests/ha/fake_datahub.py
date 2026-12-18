@@ -90,10 +90,16 @@ class FakeDataHub:
 
     async def stop(self) -> None:
         if self._server is not None:
+            # Stop accepting, let every connection already accepted reach its
+            # handler (which is what puts it in _tasks, to be cancelled
+            # below), and only then close: see FakeSignalK._stop_accepting
+            # for what a close in between does.
+            loop = asyncio.get_running_loop()
+            for sock in self._server.sockets:
+                loop.remove_reader(sock.fileno())
+            for _ in range(3):
+                await asyncio.sleep(0)
             self._server.close()
-        # a connection accepted just before close() gets its handler task on
-        # the next loop iteration: let it start so that it can be cancelled
-        await asyncio.sleep(0)
         for task in list(self._tasks):
             task.cancel()
         for task in list(self._tasks):

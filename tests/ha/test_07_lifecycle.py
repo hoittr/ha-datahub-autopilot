@@ -68,6 +68,9 @@ async def test_reload_three_times_keeps_exactly_one_socket(hass: HomeAssistant, 
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
         await wait_for(lambda: entry.runtime_data.connected, what="reconnected after reload")
+        # (`connected` flips before the engine has subscribed: the pilot's
+        # state is replayed after it)
+        await wait_for(lambda: st(hass, SWITCH) == "on", what="pilot state replayed after reload")
         await settle(hass, 0.1)
         assert len(boat.sk.ws_clients) == 1
         assert len(engine_tasks()) == ENGINE_TASKS
@@ -275,6 +278,7 @@ async def test_server_restart_reconnects_and_resubscribes(hass: HomeAssistant, b
     await wait_for(lambda: not entry.runtime_data.connected, what="disconnect seen")
     assert st(hass, SWITCH) == "unavailable" and st(hass, LINK) == "off"
     await wait_for(lambda: entry.runtime_data.connected, what="reconnect")
+    await wait_for(lambda: st(hass, SWITCH) == "on", what="pilot state replayed after the restart")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "on" and st(hass, LINK) == "on"
     boat.pilot.p70_set_mode("standby")
@@ -401,6 +405,7 @@ async def test_hanging_handshake_times_out_and_is_retried(hass: HomeAssistant, b
     assert not entry.runtime_data.connected
     hanging["on"] = False
     await wait_for(lambda: entry.runtime_data.connected, timeout=3, what="connected")
+    await wait_for(lambda: st(hass, SWITCH) == "on", what="pilot state replayed")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "on"
     release.set()

@@ -63,6 +63,14 @@ class TcpProxy:
 
     async def stop(self) -> None:
         if self._server is not None:
+            # Stop accepting, let every connection already accepted reach its
+            # handler (which is what puts it in _tasks), and only then close:
+            # see FakeSignalK._stop_accepting for what a close in between does.
+            loop = asyncio.get_running_loop()
+            for sock in self._server.sockets:
+                loop.remove_reader(sock.fileno())
+            for _ in range(3):
+                await asyncio.sleep(0)
             self._server.close()
             self._server = None
         for task in list(self._tasks):

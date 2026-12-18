@@ -45,6 +45,17 @@ async def choose(hass: HomeAssistant, backend: str):
     return result
 
 
+async def connected(result) -> None:
+    """Let the entry a flow has just created finish connecting.
+
+    The engine connects in a background task of its own, which
+    ``async_block_till_done`` does not wait for. A test that ends without this
+    hands the teardown a client in the middle of its handshakes, with the fake
+    server shutting down under it.
+    """
+    await wait_for(lambda: result["result"].runtime_data.connected, what="connected")
+
+
 async def test_user_step_defaults_to_signalk(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     assert result["type"] is FlowResultType.FORM
@@ -104,6 +115,7 @@ async def test_signalk_step_cannot_connect(hass: HomeAssistant, boat) -> None:
     result = await hass.config_entries.flow.async_configure(result["flow_id"], data)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
+    await connected(result)
 
 
 async def test_signalk_step_http_error_is_cannot_connect(hass: HomeAssistant, boat) -> None:
@@ -222,6 +234,7 @@ async def test_signalk_step_secured_server_without_credentials_is_rejected(
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
+    await connected(result)
 
 
 async def test_signalk_step_secured_readonly_server_without_credentials_is_rejected(
@@ -258,6 +271,7 @@ async def test_signalk_step_read_only_user_is_rejected(hass: HomeAssistant, boat
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
+    await connected(result)
 
 
 async def test_signalk_step_sends_no_cookies(hass: HomeAssistant, boat) -> None:
@@ -317,6 +331,7 @@ async def test_signalk_step_plugin_missing(hass: HomeAssistant, bare_server) -> 
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
+    await connected(result)
 
 
 async def test_signalk_step_plugin_check_only_rejects_a_definitive_no(
@@ -369,6 +384,7 @@ async def test_signalk_step_verify_ssl_is_stored(hass: HomeAssistant, boat) -> N
     assert result["data"]["verify_ssl"] is False
     await hass.async_block_till_done()
     assert result["result"].runtime_data.verify_ssl is False
+    await connected(result)
 
 
 async def test_signalk_step_name_in_use(hass: HomeAssistant, boat, datahub) -> None:
@@ -403,6 +419,7 @@ async def test_signalk_step_name_in_use(hass: HomeAssistant, boat, datahub) -> N
     await hass.async_block_till_done()
     assert hass.states.get("switch.pilot_steering") is not None
     assert hass.states.get("switch.autopilot_remote_steering_2") is None
+    await connected(result)
 
 
 async def test_datahub_step_name_in_use(hass: HomeAssistant, boat, datahub) -> None:

@@ -8,6 +8,7 @@ import ipaddress
 import logging
 from pathlib import Path
 import ssl
+import time
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -60,6 +61,30 @@ def self_signed_context(directory: Path) -> ssl.SSLContext:
     return context
 
 
+def tls_in_flight(loop: asyncio.AbstractEventLoop) -> list:
+    """What asyncio still has under way for TLS connections on this loop.
+
+    Two things, both of which end by themselves once the other end's bytes
+    have been read, and neither of which anything else waits for:
+
+    - a handshake of the server's that has not ended: asyncio's task for an
+      accepted connection (``_accept_connection2``) lives until then;
+    - a TLS close that the other end has not answered yet: a timer of
+      asyncio's guards it until then (``SSLProtocol._check_shutdown_timeout``;
+      up to Python 3.12 a lambda inside ``SSLProtocol._start_shutdown``).
+    """
+    handshakes = [
+        task for task in asyncio.all_tasks(loop)
+        if getattr(task.get_coro(), "__name__", "") == "_accept_connection2"
+    ]
+    closes = []
+    for handle in getattr(loop, "_scheduled", ()):
+        name = getattr(getattr(handle, "_callback", None), "__qualname__", "")
+        if not handle.cancelled() and name.startswith("SSLProtocol.") and "shutdown" in name:
+            closes.append(handle)
+    return handshakes + closes
+
+
 @pytest.fixture
 async def tls_boat(hass, socket_enabled, tmp_path):
     """The fake boat behind https / wss (Signal K's own 'SSL' setting)."""
@@ -86,8 +111,21 @@ async def tls_boat(hass, socket_enabled, tmp_path):
     b = Boat()
     await b.start(ssl_context=self_signed_context(tmp_path))
     yield b
-    await b.stop()
-    loop.set_exception_handler(previous)
+    try:
+        await b.stop()
+        # Over TLS a connection is not gone when the server has closed it. A
+        # handshake the client walked out of ends when the server has READ
+        # the hang-up, and reports it then: while the filter above is still
+        # in place, or to Home Assistant's own handler, which fails the test.
+        # A close is finished when the client has answered it. Both take as
+        # long as the network does, so give them that (bounded). Nothing is
+        # forgiven by it: whatever is still under way afterwards is found by
+        # Home Assistant's checks exactly as before.
+        deadline = time.monotonic() + 3.0
+        while tls_in_flight(loop) and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+    finally:
+        loop.set_exception_handler(previous)
 
 
 async def test_wss_with_the_certificate_check_off(hass: HomeAssistant, tls_boat) -> None:
@@ -119,6 +157,8 @@ async def test_wss_with_the_certificate_check_on_refuses_a_self_signed_server(
     in_auto(boat, 100.0)
     live(boat)
     entry = await setup_sk(hass, boat, ssl=True, verify_ssl=True, wait_connected=False)
+    # (the refusal takes a TCP connection and half a TLS handshake to happen)
+    await wait_for(lambda: integration_log(caplog, logging.WARNING), what="the refusal logged")
     await settle(hass, 0.5)
     engine = entry.runtime_data
     assert engine.connected is False

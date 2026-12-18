@@ -9,7 +9,7 @@ import math
 import time
 
 import pytest
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from fake_signalk import (
@@ -63,6 +63,7 @@ def track_switch(hass: HomeAssistant) -> list[str]:
     """Every CHANGE of the Steering switch's state, in order."""
     seen: list[str] = []
 
+    @callback                # run inside the fire: in order, with no thread hop
     def on_change(event) -> None:
         if event.data["entity_id"] != SWITCH:
             return
@@ -191,6 +192,7 @@ async def test_garbage_frames_do_not_break_the_stream(hass: HomeAssistant, boat,
                 '{"updates": [{"values": [{"value": 1}]}]}'):
         await client.ws.send_str(raw)
     boat.pilot.p70_set_mode("auto")
+    await wait_for(lambda: engine.pilot_state == "auto", what="the mode change after the garbage")
     await settle(hass, 0.2)
     assert engine.connected
     assert engine.pilot_state == "auto"
@@ -222,6 +224,7 @@ async def test_malformed_delta_shape_is_survived(hass: HomeAssistant, boat, capl
     assert len(boat.sk.ws_connect_log) == 1, "the stream was dropped and reopened"
     assert engine.pilot_state == "auto"
     boat.pilot.p70_set_mode("standby")
+    await wait_for(lambda: st(hass, SWITCH) == "off", what="switch off")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "off"
     assert integration_log(caplog, logging.WARNING) == []
@@ -245,15 +248,21 @@ async def test_engage_and_disengage_events_from_the_p70(hass: HomeAssistant, boa
     entry = await setup_sk(hass, boat)
     boat.pilot.heading = math.radians(123.0)
     boat.pilot.p70_set_mode("auto")
+    # (the mode travels over the socket: the fixed pause below is no measure
+    # of how long that takes on a loaded machine)
+    await wait_for(lambda: len(engaged) >= 1, what="engaged event")
     await settle(hass, 0.1)
     assert len(engaged) == 1
     assert engaged[0].data["entry_id"] == entry.entry_id
     assert engaged[0].data["source"] == "pilot state -> auto"
     assert set(engaged[0].data) == {"entry_id", "heading", "source"}
     boat.pilot.p70_set_mode("wind")     # still engaged: no event
+    # (the mode has arrived, so "no event" below is about an event it could have fired)
+    await wait_for(lambda: entry.runtime_data.pilot_state == "wind", what="mirror reads wind")
     await settle(hass, 0.1)
     assert len(engaged) == 1 and disengaged == []
     boat.pilot.p70_set_mode("standby")
+    await wait_for(lambda: len(disengaged) >= 1, what="disengaged event")
     await settle(hass, 0.1)
     assert len(disengaged) == 1
     data = disengaged[0].data
@@ -276,12 +285,14 @@ async def test_engaged_event_reports_the_newly_locked_heading(hass: HomeAssistan
     await setup_sk(hass, boat)
     boat.pilot.heading = math.radians(123.0)
     boat.pilot.p70_set_mode("auto")          # state delta, then target delta
+    await wait_for(lambda: len(engaged) >= 1, what="first engaged event")
     await settle(hass, 0.1)
     first = engaged[0].data["heading"]
     boat.pilot.p70_set_mode("standby")
     await settle(hass, 0.1)
     boat.pilot.heading = math.radians(275.0)
     boat.pilot.p70_set_mode("auto")
+    await wait_for(lambda: len(engaged) >= 2, what="second engaged event")
     await settle(hass, 0.1)
     second = engaged[1].data["heading"]
     assert (first, second) == (123, 275), f"event headings were {first!r} then {second!r}"
@@ -300,6 +311,7 @@ async def test_engaged_event_when_the_lock_arrives_before_the_mode(hass: HomeAss
     await settle(hass, 0.05)
     assert engaged == []
     boat.pilot.publish_state()               # ... then PGN 65379
+    await wait_for(lambda: len(engaged) >= 1, what="engaged event")
     await settle(hass, 0.1)
     assert [e.data["heading"] for e in engaged] == [275]
 
@@ -330,16 +342,27 @@ async def test_disengage_right_after_engage_fires_both_events_in_order(
 ) -> None:
     """Standby within the 2 s the engaged event waits for the lock."""
     order: list[tuple[str, object]] = []
-    hass.bus.async_listen(ENGAGED, lambda e: order.append(("engaged", e.data["heading"])))
-    hass.bus.async_listen(
-        DISENGAGED, lambda e: order.append(("disengaged", e.data["last_heading"]))
-    )
+
+    # (callbacks, so that the list is in the order the events were fired in:
+    # plain functions would run in the executor, in whatever order its
+    # threads got to them)
+    @callback
+    def on_engaged(event) -> None:
+        order.append(("engaged", event.data["heading"]))
+
+    @callback
+    def on_disengaged(event) -> None:
+        order.append(("disengaged", event.data["last_heading"]))
+
+    hass.bus.async_listen(ENGAGED, on_engaged)
+    hass.bus.async_listen(DISENGAGED, on_disengaged)
     await setup_sk(hass, boat)
     boat.pilot.state = "auto"
     boat.pilot.publish_state()                # no lock reported
     await settle(hass, 0.2)
     boat.pilot.state = "standby"
     boat.pilot.publish_state()
+    await wait_for(lambda: len(order) >= 2, what="both events")
     await settle(hass, 0.2)
     assert order == [("engaged", None), ("disengaged", None)]
     await settle(hass, 2.2)
@@ -367,6 +390,10 @@ async def test_disconnect_makes_entities_unavailable_and_reconnect_restores(
     # nothing mirrored before the gap is handed out during it
     assert (engine.pilot_state, engine.target, engine.heading, engine.sog) == (None,) * 4
     await wait_for(lambda: engine.connected, what="reconnect")
+    # (`connected` flips before the engine has even subscribed: what Signal
+    # K replays on the new connection arrives after it)
+    await wait_for(lambda: engine.pilot_state == "auto",
+                   what="pilot state replayed on the new connection")
     await settle(hass, 0.2)
     assert st(hass, LINK) == "on"
     assert st(hass, SWITCH) == "on"
@@ -393,6 +420,8 @@ async def test_state_change_while_disconnected_fires_event_on_reconnect(
     boat.pilot.p70_set_mode("standby")       # crew presses STANDBY while HA is blind
     await boat.sk.start(port)
     await wait_for(lambda: engine.connected, what="reconnect")
+    await wait_for(lambda: st(hass, SWITCH) == "off" and len(disengaged) >= 1,
+                   what="Standby replayed on the new connection, and its event")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "off"
     assert len(disengaged) == 1
@@ -478,6 +507,7 @@ async def test_stale_pilot_data_is_not_presented_as_live(hass: HomeAssistant, bo
     boat.pilot.powered = True
     boat.pilot.state = "standby"
     boat.pilot.publish_all()
+    await wait_for(lambda: st(hass, SWITCH) == "off", what="switch off")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "off"
     assert engaged == [] and disengaged == []
@@ -530,12 +560,15 @@ async def test_stale_then_back_fires_events_only_for_real_transitions(
     await wait_for(lambda: st(hass, SWITCH) == "unavailable", timeout=4, what="stale")
     assert engaged == [] and disengaged == []
     boat.pilot.publish_all()                  # back, still in Auto: no event
+    await wait_for(lambda: st(hass, SWITCH) == "on", what="switch on again")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "on"
     assert engaged == [] and disengaged == []
     await wait_for(lambda: st(hass, SWITCH) == "unavailable", timeout=4, what="stale again")
     boat.pilot.state = "standby"              # back in Standby: it was disengaged meanwhile
     boat.pilot.publish_all()
+    await wait_for(lambda: st(hass, SWITCH) == "off" and len(disengaged) >= 1,
+                   what="switch off, and the disengaged event")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "off"
     assert engaged == []
@@ -601,6 +634,10 @@ async def test_without_a_server_clock_a_path_is_live_once_it_advances(
     assert engine.heading is None
     await asyncio.sleep(0.02)
     boat.pilot.publish_all()                  # the same sources, newer timestamps
+    await wait_for(
+        lambda: st(hass, SWITCH) == "on" and st(hass, LOCKED) == "235" and engine.heading == 235,
+        what="state, lock and heading shown",
+    )
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "on"
     assert st(hass, LOCKED) == "235"
@@ -636,27 +673,46 @@ async def test_out_of_order_updates_are_ignored(hass: HomeAssistant, bare_server
     disengaged = capture_events(hass, DISENGAGED)
     entry = await setup_sk(hass, bare_server)
     engine = entry.runtime_data
-    await send_raw(bare_server, bus(PATH_STATE, "standby", ago=1.0))
-    await send_raw(bare_server, bus(PATH_STATE, "auto", ago=0.5),
-                   bus(PATH_TARGET, math.radians(235.0), ago=0.5, pgn=65360))
+    start = time.monotonic()
+
+    def before_start(seconds: float) -> float:
+        """The ``ago`` of a moment ``seconds`` before this point of the test.
+
+        Every update below is stamped against this one instant. Stamped
+        against the moment it is sent, a "straggler" is older than what was
+        applied before it only while the test runs fast enough: the pauses in
+        between add to its timestamp.
+        """
+        return seconds + (time.monotonic() - start)
+
+    await send_raw(bare_server, bus(PATH_STATE, "standby", ago=before_start(1.0)))
+    await send_raw(bare_server, bus(PATH_STATE, "auto", ago=before_start(0.5)),
+                   bus(PATH_TARGET, math.radians(235.0), ago=before_start(0.5), pgn=65360))
+    await wait_for(lambda: (engine.pilot_state, engine.target) == ("auto", 235),
+                   what="the first two updates")
     await settle(hass, 0.1)
     assert (engine.pilot_state, engine.target) == ("auto", 235)
     # stragglers stamped before what was already applied
-    await send_raw(bare_server, bus(PATH_STATE, "standby", ago=0.8),
-                   bus(PATH_TARGET, math.radians(10.0), ago=3.0, pgn=65360),
-                   bus(PATH_TARGET, math.radians(20.0), ago=5.4, pgn=65360))
+    await send_raw(bare_server, bus(PATH_STATE, "standby", ago=before_start(0.8)),
+                   bus(PATH_TARGET, math.radians(10.0), ago=before_start(3.0), pgn=65360),
+                   bus(PATH_TARGET, math.radians(20.0), ago=before_start(5.4), pgn=65360))
     await settle(hass, 0.1)
     assert (engine.pilot_state, engine.target) == ("auto", 235)
     assert len(engaged) == 1 and disengaged == []
     # the server's clock was set back by more than 5 s: carry on from there
-    await send_raw(bare_server, bus(PATH_TARGET, math.radians(240.0), ago=6.5, pgn=65360),
-                   bus(PATH_STATE, "wind", ago=6.5))
+    await send_raw(bare_server,
+                   bus(PATH_TARGET, math.radians(240.0), ago=before_start(6.5), pgn=65360),
+                   bus(PATH_STATE, "wind", ago=before_start(6.5)))
+    await wait_for(lambda: (engine.pilot_state, engine.target) == ("wind", 240),
+                   what="the updates after the clock step")
     await settle(hass, 0.1)
     assert (engine.pilot_state, engine.target) == ("wind", 240)
     # ... and the guard has moved with it
-    await send_raw(bare_server, bus(PATH_TARGET, math.radians(250.0), ago=6.4, pgn=65360),
-                   bus(PATH_TARGET, math.radians(245.0), ago=6.45, pgn=65360))
-    await settle(hass, 0.1)
+    await send_raw(bare_server,
+                   bus(PATH_TARGET, math.radians(250.0), ago=before_start(6.4), pgn=65360),
+                   bus(PATH_TARGET, math.radians(245.0), ago=before_start(6.45), pgn=65360))
+    await wait_for(lambda: engine.target == 250, what="the newer target after the clock step")
+    await settle(hass, 0.1)     # ... and the older 245 sent after it must not replace it
     assert engine.target == 250
     assert len(engaged) == 1 and disengaged == []
 
@@ -672,6 +728,7 @@ async def test_continuous_updates_are_throttled_but_the_last_one_always_lands(
     await setup_sk(hass, boat)
     writes: list[str] = []
 
+    @callback                # run inside the fire: in order, with no thread hop
     def on_change(event) -> None:
         if event.data["entity_id"] == BOAT_HEADING:
             writes.append(event.data["new_state"].state)
@@ -698,7 +755,12 @@ async def test_continuous_values_only_dispatch_when_the_shown_value_changes(
     entry = await setup_sk(hass, boat)
     await asyncio.sleep(1.1)
     writes: list[str] = []
-    hass.bus.async_listen("state_changed", lambda e: writes.append(e.data["entity_id"]))
+
+    @callback                # run inside the fire: nothing is still on its way to the list
+    def on_change(event) -> None:
+        writes.append(event.data["entity_id"])
+
+    hass.bus.async_listen("state_changed", on_change)
     pushes: list[float] = []
     entry.async_on_unload(async_dispatcher_connect(
         hass, entry.runtime_data.signal_update, lambda: pushes.append(time.monotonic())
@@ -733,6 +795,9 @@ async def test_state_change_is_pushed_to_entities_without_waiting_for_another_de
     boat.pilot.publish_heading()              # normal traffic -> a dispatch happens now
     await settle(hass, 0.05)
     boat.pilot.p70_set_mode("standby")        # 50 ms later the crew hits STANDBY
+    # Until it has ARRIVED: the mirror, not the entities (the event is fired
+    # with the mirror). How soon the entities follow is what this test is about.
+    await wait_for(lambda: entry.runtime_data.pilot_state == "standby", what="Standby mirrored")
     await settle(hass, 0.3)
     assert entry.runtime_data.pilot_state == "standby"
     assert len(disengaged) == 1
@@ -797,6 +862,8 @@ async def test_plugin_echo_does_not_flip_the_mirror(hass: HomeAssistant, boat) -
     switch = track_switch(hass)
     for mode in ("standby", "auto", "standby", "auto", "wind", "standby"):
         boat.pilot.p70_set_mode(mode)
+        # (first the new mode has to arrive; from then on it must not flip back)
+        await wait_for(lambda: engine.pilot_state == mode, what=f"mirror reads {mode}")
         for _ in range(16):
             await asyncio.sleep(0.05)
             assert engine.pilot_state == mode, f"mirror read {engine.pilot_state!r} in {mode}"
@@ -874,11 +941,16 @@ async def test_setup_without_nmea2000_sources_is_mirrored(hass: HomeAssistant, b
     assert st(hass, SWITCH) == "off"
     sk.set_value(PATH_TARGET, math.radians(88.0), ref="pypilot", n2k=False)
     sk.set_value(PATH_STATE, "auto", ref="pypilot", n2k=False)
+    await wait_for(
+        lambda: (engine.pilot_state, engine.target) == ("auto", 88) and len(engaged) >= 1,
+        what="auto on 088 mirrored, and its event",
+    )
     await settle(hass, 0.1)
     assert (engine.pilot_state, engine.target) == ("auto", 88)
     assert [e.data["heading"] for e in engaged] == [88]
     # the day a NMEA 2000 source shows up, it takes over for good
     sk.set_value(PATH_STATE, "standby", pgn=65379)
+    await wait_for(lambda: engine.pilot_state == "standby", what="mirror reads standby")
     await settle(hass, 0.1)
     assert engine.pilot_state == "standby"
     sk.set_value(PATH_STATE, "auto", ref="pypilot", n2k=False)
@@ -888,6 +960,8 @@ async def test_setup_without_nmea2000_sources_is_mirrored(hass: HomeAssistant, b
     sk.set_value(PATH_STATE, "auto", pgn=65379)
     sk.set_value(PATH_TARGET, math.radians(120.0), pgn=65360)
     sk.set_value(PATH_TARGET, math.radians(99.0), ref="pypilot", n2k=False)
+    await wait_for(lambda: (engine.pilot_state, engine.target) == ("auto", 120),
+                   what="auto on 120 mirrored")
     await settle(hass, 0.1)
     assert (engine.pilot_state, engine.target) == ("auto", 120)
 
@@ -904,9 +978,11 @@ async def test_pilot_mode_pgn_wins_over_the_keystroke_pgn(hass: HomeAssistant, b
     engine = entry.runtime_data
     assert engine.pilot_state == "auto", "before 65379 is seen, any PGN is taken"
     sk.set_value(PATH_STATE, "wind", pgn=126720)
+    await wait_for(lambda: engine.pilot_state == "wind", what="mirror reads wind")
     await settle(hass, 0.05)
     assert engine.pilot_state == "wind"
     sk.set_value(PATH_STATE, "auto", pgn=65379)
+    await wait_for(lambda: engine.pilot_state == "auto", what="mirror reads auto")
     await settle(hass, 0.05)
     assert engine.pilot_state == "auto"
     sk.set_value(PATH_STATE, "standby", pgn=126720)
@@ -914,6 +990,8 @@ async def test_pilot_mode_pgn_wins_over_the_keystroke_pgn(hass: HomeAssistant, b
     assert engine.pilot_state == "auto"
     assert disengaged == []
     sk.set_value(PATH_STATE, "standby", pgn=65379)
+    await wait_for(lambda: engine.pilot_state == "standby" and len(disengaged) >= 1,
+                   what="Standby mirrored, and its event")
     await settle(hass, 0.05)
     assert engine.pilot_state == "standby"
     assert len(disengaged) == 1
@@ -988,6 +1066,8 @@ async def test_unrecognised_pilot_state_is_neither_on_nor_off(hass: HomeAssistan
     entry = await setup_sk(hass, boat)
     engine = entry.runtime_data
     boat.sk.set_value(PATH_STATE, "heading-hold", pgn=65379)
+    await wait_for(lambda: engine.pilot_state == "heading-hold" and len(disengaged) >= 1,
+                   what="the unknown mode mirrored, and the disengaged event")
     await settle(hass, 0.1)
     assert engine.pilot_state == "heading-hold", "the raw string is kept"
     assert engine.engaged is False
@@ -1016,6 +1096,7 @@ async def test_locked_heading_is_cleared_in_standby(hass: HomeAssistant, boat,
     engine = entry.runtime_data
     assert engine.target == 235 and st(hass, LOCKED) == "235"
     boat.pilot.p70_set_mode("standby")
+    await wait_for(lambda: engine.pilot_state == "standby", what="mirror reads standby")
     await settle(hass, 0.1)
     assert engine.target is None
     assert st(hass, LOCKED) == "unknown" and st(hass, NUMBER) == "unavailable"
@@ -1025,12 +1106,16 @@ async def test_locked_heading_is_cleared_in_standby(hass: HomeAssistant, boat,
     await boat.sk.drop_ws()
     await wait_for(lambda: not engine.connected, what="disconnect")
     await wait_for(lambda: engine.connected, what="reconnect")
+    # (`connected` flips before the replay arrives)
+    await wait_for(lambda: engine.pilot_state == "standby",
+                   what="pilot state replayed on the new connection")
     await settle(hass, 0.2)
     assert engine.pilot_state == "standby" and engine.target is None
 
     # engage again: the mode arrives, the new lock has not been reported yet
     boat.pilot.state = "auto"
     boat.pilot.publish_state()
+    await wait_for(lambda: st(hass, SWITCH) == "on", what="switch on")
     await settle(hass, 0.1)
     assert st(hass, SWITCH) == "on"
     assert engine.target is None, "the previous leg's lock was shown as the new one"
@@ -1038,6 +1123,8 @@ async def test_locked_heading_is_cleared_in_standby(hass: HomeAssistant, boat,
     assert engaged == []
     boat.pilot.locked = boat.pilot.quantize(math.radians(80.0))
     boat.pilot.publish_target()
+    await wait_for(lambda: engine.target == 80 and len(engaged) >= 1,
+                   what="the new lock mirrored, and the engaged event")
     await settle(hass, 0.1)
     assert engine.target == 80 and st(hass, LOCKED) == "80" and st(hass, NUMBER) == "80"
     assert [e.data["heading"] for e in engaged] == [80]
@@ -1234,6 +1321,8 @@ async def test_cached_value_stamped_ahead_of_the_server_clock_is_not_shown(
     boat.pilot.powered = True
     boat.pilot.state = "standby"
     boat.pilot.publish_all()
+    # (until it has arrived: the mirror, not the entities, which must follow at once)
+    await wait_for(lambda: engine.pilot_state == "standby", what="mirror reads standby")
     await settle(hass, 0.2)
     assert st(hass, SWITCH) == "off" and st(hass, PILOT_STATE) == "standby"
     assert engaged == []

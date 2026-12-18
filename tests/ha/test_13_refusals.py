@@ -25,8 +25,8 @@ from ha_plugin import MockConfigEntry
 from custom_components.datahub_autopilot import signalk
 from fake_signalk import PATH_STATE, PATH_TARGET, Boat
 from helpers import (
-    DOMAIN, NUMBER, SK_PREFIX, STBD_10, SWITCH, in_auto, integration_log, live, rest_puts,
-    setup_sk, settle, st, wait_for, ws_puts,
+    DOMAIN, NUMBER, SK_PREFIX, STBD_10, SWITCH, assert_keys_paced, in_auto, integration_log,
+    live, rest_puts, setup_sk, settle, st, wait_for, ws_puts,
 )
 
 ADJUST = "steering.autopilot.actions.adjustHeading"
@@ -162,7 +162,7 @@ async def test_advance_waypoint_is_sent_once_to_a_pilot_live_in_track(hass: Home
 
 
 async def test_advance_waypoint_takes_its_turn_like_a_tack(hass: HomeAssistant, boat,
-                                                          monkeypatch) -> None:
+                                                          monkeypatch, key_sends) -> None:
     """One course command at a time, a gap between two keys, nothing after a Standby."""
     monkeypatch.setattr(signalk, "SEQUENCE_WAIT", 0.6)
     in_mode(boat, "route")
@@ -173,8 +173,8 @@ async def test_advance_waypoint_takes_its_turn_like_a_tack(hass: HomeAssistant, 
     # two in a row are sent a keypress gap apart
     await asyncio.gather(call(hass, DOMAIN, "advance_waypoint"),
                          call(hass, DOMAIN, "advance_waypoint"))
-    first, second = (p["t"] for p in boat.sk.put_log)
-    assert second - first >= signalk.KEYPRESS_GAP - 0.02
+    assert len(boat.sk.put_log) == 2
+    assert_keys_paced(key_sends, 2)
 
     # another course command is running: it waits SEQUENCE_WAIT, then gives up unsent
     await engine._sequence_lock.acquire()
@@ -222,6 +222,9 @@ async def test_a_command_whose_turn_comes_after_the_pilot_went_silent_is_not_sen
     engine = entry.runtime_data
     boat.pilot.publish_all()
     await settle(hass, 0.1)
+    # (the report above has to ARRIVE for the pilot to be live here: the one
+    # from before the setup is 1.5 s good, and the setup is not timed)
+    await wait_for(lambda: engine.pilot_state == mode, what="the fresh pilot report mirrored")
     assert engine.pilot_state == mode
     await engine._sequence_lock.acquire()          # another course command is running
     try:
@@ -604,6 +607,10 @@ async def test_the_second_request_is_not_sent_to_a_pilot_that_went_silent_during
     refuse(boat, path, refusal)                              # the second would be accepted
     boat.pilot.publish_all()
     await settle(hass, 0.1)
+    # (the report above has to ARRIVE for the pilot to be live here: the one
+    # from before the setup is 1.5 s good, and the setup is not timed)
+    await wait_for(lambda: entry.runtime_data.pilot_state == mode,
+                   what="the fresh pilot report mirrored")
     assert entry.runtime_data.pilot_state == mode
     assert await call_err(hass, DOMAIN, service, data) == SK_PREFIX + STATE_UNKNOWN
     await settle(hass, 0.3)
