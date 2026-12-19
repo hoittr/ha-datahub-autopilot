@@ -1,6 +1,6 @@
 # Marine Autopilot Remote — phone dashboard (core cards only, no HACS card deps).
-# Paste into a manual card (Dashboard -> Edit -> Add card -> Manual), or use as a
-# full view. Entity ids assume the integration was named "Autopilot remote".
+# Paste into a manual card (Dashboard -> Edit -> Add card -> Manual).
+# Entity ids assume the integration was named "Autopilot remote".
 # sensor.autopilot_remote_pilot_state and button.autopilot_remote_standby exist
 # on the Signal K backend only (on a DataHub remote delete those two).
 #

@@ -13,8 +13,8 @@ from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
 
 from helpers import (
-    BOAT_HEADING, DOMAIN, LINK, LOCKED, NUMBER, PILOT_STATE, PORT_1, PORT_10, REPO, RUDDER, SOG,
-    STANDBY, STBD_1, STBD_10, SWITCH, in_auto, setup_sk, wait_for,
+    BOAT_HEADING, DOC_FILES, DOCS, DOMAIN, LINK, LOCKED, NUMBER, PILOT_STATE, PORT_1, PORT_10,
+    REPO, RUDDER, SOG, STANDBY, STBD_1, STBD_10, SWITCH, doc_text, in_auto, setup_sk, wait_for,
 )
 
 USERS = {"ha": {"password": "s3cret-pw", "type": "readwrite"}}
@@ -162,28 +162,33 @@ def test_strings_and_english_translation_are_the_same_file() -> None:
 def test_wording_claims_only_what_is_known() -> None:
     """Text a user reads before the first trial must not promise what nobody has seen.
 
-    No real pilot has been commanded yet. The setup dialog says what the
-    backend does and nothing about prompts; the advance-waypoint service names
-    the command it sends and when it is accepted, not an effect on the p70
-    that is unverified; and the plugin is described the way the Signal K
-    Appstore and the plugin configuration really list it.
+    On a real pilot only the dockside steps of the checklist have been run
+    (README, Field status). The setup dialog says what the backend does and
+    nothing about prompts; the advance-waypoint service names the command it
+    sends and when it is accepted, not an effect on the p70 that is
+    unverified; the plugin is described the way the Signal K Appstore and the
+    plugin configuration really list it; and the module docstring states the
+    field status as it is.
     """
     strings = json.loads((COMPONENT / "strings.json").read_text())
-    readme = " ".join((REPO / "README.md").read_text().split())
+    readme = doc_text(REPO / "README.md")
+    setup = doc_text(DOCS / "setup.md")
     intro = strings["config"]["step"]["user"]["description"]
     assert "prompt" not in intro.lower()
     assert "sends Raymarine key commands to the pilot over NMEA 2000" in intro
     assert "signalk-autopilot plugin" in intro
     # where the plugin is really found: by searching the Appstore for "autopilot",
     # under its package name and its listed name, and under "Autopilot Control"
-    # in the plugin configuration. The README says it the same way.
+    # in the plugin configuration. The README (Quick start, step 2) and the
+    # setup page say it the same way.
     missing = strings["config"]["error"]["plugin_missing"]
-    for text in (missing, readme):
+    for text in (missing, readme, setup):
         assert 'search for "autopilot"' in text, text[:200]
         assert 'listed as "Signal K autopilot"' in text, text[:200]
         assert 'Server → Plugin Config → "Autopilot Control"' in text, text[:200]
     assert "the package is @signalk/signalk-autopilot" in missing
     assert "the package is `@signalk/signalk-autopilot`" in readme
+    assert "the package is `@signalk/signalk-autopilot`" in setup
     assert "Appstore: @signalk" not in missing
     services = yaml.safe_load((COMPONENT / "services.yaml").read_text())
     for text in (services["advance_waypoint"]["description"],
@@ -192,15 +197,25 @@ def test_wording_claims_only_what_is_known() -> None:
         assert "only while the pilot is live in Track mode" in text, text
         assert "TRACK again" not in text and "onfirm" not in text, text
         assert "plugin's" not in text, text
-    docstring = (COMPONENT / "__init__.py").read_text().split('"""')[1]
-    assert "Prompt-free" not in docstring and "not yet confirmed on a real pilot" in docstring
+    # the module docstring states the field status as it is: no prompt was seen
+    # at the dock, on one boat; nothing has been tried under way
+    docstring = " ".join((COMPONENT / "__init__.py").read_text().split('"""')[1].split())
+    assert "Prompt-free" not in docstring
+    assert "not yet confirmed on a real pilot" not in docstring
+    assert "At the dock, on one boat with v2.1.0" in docstring
+    assert "not yet tried under way" in docstring
 
 
 def test_readme_quotes_the_errors_as_the_code_words_them() -> None:
-    """The troubleshooting table is searched for the text on the screen: it must match."""
+    """The troubleshooting page is searched for the text on the screen: it must match.
+
+    The documentation is README.md plus docs/*.md. The error texts are pinned
+    to the page a reader searches, docs/troubleshooting.md.
+    """
     from custom_components.datahub_autopilot import signalk
 
-    readme = " ".join((REPO / "README.md").read_text().split())
+    readme = doc_text(REPO / "README.md")
+    troubleshooting = doc_text(DOCS / "troubleshooting.md")
 
     def given_up(reason: str, *, standby: bool = False, reset: bool = True,
                  unsent: bool = False) -> str:
@@ -230,35 +245,47 @@ def test_readme_quotes_the_errors_as_the_code_words_them() -> None:
         f"Autopilot command failed: {lagging} (refused twice; pilot state reads 'auto')",
         "Pilot is in 'auto' — advancing a waypoint needs Track mode",
     ):
-        assert f'*"{text}"*' in readme, text
+        assert f'*"{text}"*' in troubleshooting, text
     # the other three refusals, and a timeout whose connection could not be reset,
     # are quoted by their distinguishing part
     for refusal in signalk.PLUGIN_STATE_REFUSALS.values():
-        assert refusal.removeprefix("Autopilot ") in readme, refusal
+        assert refusal.removeprefix("Autopilot ") in troubleshooting, refusal
     ending = "the command may or may not have reached the pilot"
     assert given_up("timeout", reset=False).endswith(ending)
-    assert f'*"…{ending}"*' in readme
+    assert f'*"…{ending}"*' in troubleshooting
     assert given_up("disengage", reset=False, unsent=True) == signalk.MSG_ABORTED
     # "Standby was sent but is NOT confirmed: … check the p70" matches two different
     # failures. The row that explains the pilot's silence must send the reader on
     # when the part in between says that Signal K itself did not answer.
-    standby_row = next(line for line in (REPO / "README.md").read_text().splitlines()
+    standby_row = next(line for line in (DOCS / "troubleshooting.md").read_text().splitlines()
                        if line.startswith('| *"Standby was sent but is NOT confirmed: … check'))
     assert '*"Signal K gave no answer within 10 s (timed out); …"*' in standby_row
     assert given_up("timeout", standby=True).startswith(
         "Standby was sent but is NOT confirmed: Signal K gave no answer within 10 s (timed out); "
     )
+    # The answer to a Standby that went out to a silent pilot. The README quotes
+    # it twice, as what was seen on a real pilot (Field status) and as what
+    # step 6 of the checklist expects; the reference gives it for `disengage`.
+    silent = signalk.SignalKEngine._standby_unconfirmed(None, blind=True)
+    status = readme.split("## Field status")[1].split('<a name="safety">')[0]
+    checklist = readme.split("## Commissioning checklist")[1].split(
+        "## If something looks wrong")[0]
+    for where in (status, checklist, doc_text(DOCS / "reference.md")):
+        assert f'*"{silent}"*' in where, silent
     # a reset connection discards what Home Assistant had not delivered yet, no more.
     # Measured on a real server: an Auto and a Standby that had left Home Assistant
     # were carried out 20 s after both had been reported as failed. So neither the
-    # README nor an error text may say that a command given up on cannot arrive.
-    said = [readme, given_up("timeout"), given_up("timeout", standby=True), given_up("disengage"),
+    # documentation nor an error text may say that a command given up on cannot arrive.
+    said = [*(doc_text(page) for page in DOC_FILES),
+            given_up("timeout"), given_up("timeout", standby=True), given_up("disengage"),
             (COMPONENT / "strings.json").read_text(), (COMPONENT / "services.yaml").read_text()]
+    assert len(DOC_FILES) >= 7, DOC_FILES      # README.md and the six pages of docs/
     for claim in ("cannot arrive later", "cannot arrive after", "will not be delivered late",
                   "not left to arrive", "will not arrive late", "cannot be delivered late"):
         for text in said:
             assert claim not in text, claim
-    assert "nothing still queued on the Home Assistant side is delivered" in readme
+    assert "nothing still queued on the Home Assistant side is delivered" in troubleshooting
+    assert "cannot be recalled" in troubleshooting
     assert "cannot be recalled" in readme
     for text in (given_up("timeout"), given_up("timeout", standby=True), given_up("disengage")):
         assert "nothing still queued on the Home Assistant side will be delivered" in text

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build dist/datahub_autopilot-<version>.zip for manual installs (README Option C).
+# Build dist/datahub_autopilot-<version>.zip for manual installs (README, Quick start, step 3).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

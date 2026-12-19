@@ -1,533 +1,419 @@
 # Marine Autopilot Remote for Home Assistant
 
-Steer a **Raymarine Evolution autopilot** (EV-100/EV-200, p70/p70s head) from your
-phone — port/starboard nudge buttons, a locked-heading readout, engage/standby, and
-tack. A true "steer from the bow" remote.
+Steer a **Raymarine Evolution autopilot** from your phone: ±1° and ±10° course
+buttons, Auto and Standby, and the pilot's locked heading, on a Home Assistant
+dashboard. Commands go through a Signal K server, for most people a Victron
+Cerbo GX.
 
-**Two backends:**
+[![Validate][badge-validate]][validate]
+[![Field status: dockside steps only][badge-status]](#field-status)
+[![Release][badge-release]][releases]
+[![HACS: custom repository][badge-hacs]][hacs]
+[![Home Assistant 2024.6 or newer][badge-ha]][home-assistant]
+[![License: MIT][badge-license]][license]
 
-| | Signal K *(recommended)* | DataHub Track-mode *(legacy)* |
-|---|---|---|
-| Path | HA → Signal K (e.g. Cerbo GX) → Raymarine key/mode commands on NMEA2000 | HA → PredictWind DataHub → synthetic route → pilot in Track |
-| Pilot mode | Plain **Auto** — no route, no nav data | Track (engage manually on the p70) |
-| Confirmation prompts | **None expected**: ±1/±10 are sent as Raymarine keypad presses (not yet confirmed on a real pilot, see safety) | One per Track engage *minimum*; see Known issues |
-| Extras | Tack, remote Auto/Standby, pilot-state sensor, no GPS fix needed | Max-runtime & stale-GPS watchdogs |
+> [!WARNING]
+> **This integration commands a machine that physically moves your rudder.**
+> Someone must be able to reach STANDBY on the p70 at all times, and a dead
+> remote cannot stop the pilot. On a real pilot the Signal K backend has run the
+> dockside steps of its checklist, on one boat. It has not yet been tried under
+> way. Read [Field status](#field-status) and [Safety](#safety) before you
+> install it.
 
-| Entities | |
+**On this page:** [Will it work on my boat?](#will-it-work-on-my-boat) ·
+[Field status](#field-status) · [Safety](#safety) ·
+[Quick start](#quick-start) ·
+[Commissioning checklist](#commissioning-checklist) ·
+[If something looks wrong](#if-something-looks-wrong) ·
+[Documentation](#documentation)
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/hoittr/ha-datahub-autopilot/master/docs/images/dashboard-auto-light.png" width="260" align="top" alt="The example dashboard at phone width with the pilot in Auto: the Steering switch on, Pilot state Auto, Link connected, the STANDBY card, locked heading 235°, the four nudge buttons, the course dial and a one-hour history graph">
+  <img src="https://raw.githubusercontent.com/hoittr/ha-datahub-autopilot/master/docs/images/dashboard-standby-light.png" width="260" align="top" alt="The same dashboard with the pilot in Standby: the Steering switch off, Pilot state Standby, a Pilot in Standby notice, locked heading unknown, and the four nudge buttons and the course dial greyed out">
+</p>
+
+*The example dashboard, core cards only, as Home Assistant shows it at phone
+width: first with the pilot in Auto, then in Standby. Both pictures were made
+with a simulated pilot, not on a boat.*
+
+## What you get
+
+- **Four course buttons.** Port 10, Port 1, Starboard 1 and Starboard 10. One
+  tap is one Raymarine keypress.
+- **Auto and Standby from the phone.** A Steering switch, and a Standby button
+  that stays available when the remote cannot see the pilot.
+- **The pilot's own state on the dashboard.** Standby, Auto, Wind vane or
+  Track, the locked heading, boat heading, SOG, and rudder angle when a rudder
+  reference is fitted. The pilot is the source of truth: press +10 on the p70
+  itself and HA's readout updates too. Wind vane and Track have not yet been
+  seen on a real pilot. The rudder angle reaches Signal K from the real pilot;
+  its sensor in Home Assistant was not checked.
+- **Old data is never shown as current.** When the pilot's data is more than
+  10 s old, the Steering switch, Pilot state and Locked heading go unavailable.
+- **A Target heading dial, six services and two events.** For automations,
+  phone alerts and voice: `adjust_heading`, `set_heading`, `engage`,
+  `disengage`, `tack` and `advance_waypoint`. The dial, `set_heading`, `tack`
+  and `advance_waypoint` have not yet been tried on a real pilot.
+- **Local.** The integration talks to the server you set it up with, on the
+  boat network, and to nothing else.
+
+The dockside steps that were run on a real pilot, on one boat, cover part of
+this list: Auto and Standby (shown and commanded), the locked heading and the
+boat heading, the four nudges, `adjust_heading`, the Standby button, and the
+Steering switch, Pilot state and Locked heading going unavailable when the
+pilot is powered off. They cover nothing else in it, and nothing has been tried
+under way: see [Field status](#field-status).
+
+A second, legacy backend drives a PredictWind DataHub with the pilot in Track
+mode. Treat it as experimental and read
+[Legacy: the DataHub Track-mode backend](#legacy-the-datahub-track-mode-backend)
+and its Known issues first. Unless it says otherwise, this page is about the
+Signal K backend.
+
+## Will it work on my boat?
+
+| You need | The one stack it has run on (at the dock) |
 |---|---|
-| **Buttons** | Port 10, Port 1, Starboard 1, Starboard 10, Standby (Signal K) |
-| **Readout** | Locked heading, pilot state, boat heading, SOG, rudder angle |
-| **Control** | Steering switch (Auto/Standby), target-heading dial, 6 services |
+| A **Raymarine Evolution autopilot** (EV-100/EV-200) with a p70 or p70s control head | EV-1 course computer, ACU-400 and p70s control head, on NMEA 2000 |
+| A **Signal K server** connected to the NMEA 2000 backbone the pilot is on. For most people: a Victron Cerbo GX running Venus OS Large, cabled to the backbone through a VE.Can port | Victron Cerbo GX MK2, Venus OS Large, Signal K server 2.37.0 |
+| The **[signalk-autopilot][plugin] plugin** on that server | `@signalk/signalk-autopilot` 2.6.0, type Raymarine NMEA2000 |
+| **Home Assistant 2024.6 or newer** that can reach the Signal K server on the boat network | Home Assistant 2026.12.2, this integration v2.1.0 |
 
----
+The settings on that boat: pilot address 204, *Act as the Raymarine p70 control
+head* unticked, *Enable Autopilot V2 API* on, Signal K security off.
 
-## ⚠️ Read this first — safety
+```
+  Phone or tablet        the Home Assistant app or a browser
+    |  Wi-Fi
+    v
+  Home Assistant         this integration
+    |  boat network
+    v
+  Signal K server        the signalk-autopilot plugin
+    |  NMEA 2000: Raymarine keypad and mode messages
+    v
+  Raymarine EV-1         its p70 control head is on the same bus
+```
+
+Commands go down this chain and the pilot's own state comes back up it. The
+pilot does the steering: Home Assistant has the plugin send it Raymarine's own
+keypad and mode messages, and shows what the pilot itself reports.
+
+- **Not needed:** a route, navigation data or a GPS fix. The pilot runs in its
+  normal Auto mode. A rudder reference is needed only for the Rudder angle
+  sensor.
+- **Not tried:** any other autopilot, control head or Signal K hardware. The
+  integration is written for Raymarine Evolution pilots, and on a real pilot
+  the Signal K backend has so far run on the one stack in the right-hand
+  column.
+- **Still needed:** the p70, within someone's reach. This remote is a
+  convenience layer, not a substitute for a watch.
+
+## Field status
+
+**The Signal K backend, on a real pilot: the dockside steps of the checklist
+have been run, on one boat. Not yet tried under way.**
+
+On 2026-12-18 the six "At the dock" steps, 1 to 6, of the
+[commissioning checklist](#commissioning-checklist) were run on the author's
+boat, with v2.1.0 of this integration and the stack in the table above. Every
+step behaved as the checklist describes. Seen on that pilot, at the dock:
+
+- **The mirror.** Auto and Standby pressed on the p70 show in Home Assistant
+  within a second or two. The Locked heading equals the p70's. Over a minute in
+  each mode nothing flickers to unavailable: the pilot repeats its state more
+  often than every 10 s.
+- **Auto and Standby from Home Assistant.** Both work with no confirmation
+  prompt on the p70, and the pilot confirms Standby within a second or two.
+- **Nudges.** +1, −1, +10 and −10 from Home Assistant change the p70's locked
+  heading by exactly that amount, with no prompt. `adjust_heading` with 3 gives
+  exactly +3 and with 12 exactly +12: every key of a run sent 0.3 s apart is
+  honoured. A nudge within a second of engaging is accepted.
+- **The pilot powered off.** The Steering switch, Pilot state and Locked
+  heading go unavailable within about 10 s while Link stays on. The Standby
+  button stays available and answers *"Standby was sent but is NOT confirmed:
+  Signal K has no live data from the pilot, check the p70"*. When the pilot is
+  powered up again the entities return by themselves.
+
+**Not yet tried on a real pilot:** checklist steps 7 to 12, which is everything
+under way.
+
+- How the boat answers nudges at sea.
+- `set_heading` and the Target heading dial, including which way round the
+  pilot turns and a heading of 0.
+- Wind vane and Track modes: the mirroring, the engage refusal,
+  `advance_waypoint`.
+- `tack`.
+- Disengaging under way.
+
+What this documentation says about those is an expectation from the plugin's
+source and Raymarine's p70 manual, not an observation.
+
+The dockside steps were run on v2.1.0. v2.1.1 changes how the entities publish
+their state, not what is sent to the pilot: each entity now publishes one
+consistent reading per update. Before, in a window of a few microseconds at
+the moment the pilot's data went stale, the Steering switch could read off (or
+unknown) for up to a second instead of unavailable. The details are in the
+[Changelog][changelog].
+
+The automated tests run the integration inside Home Assistant 2024.6, 2025.4,
+2026.10 and 2026.12 against simulated Signal K and DataHub servers. Earlier,
+the Signal K backend was tested end to end against a real Signal K server
+(2.37.0) running the real signalk-autopilot plugin (2.6.0), with a *simulated*
+EV-1 on the bus. None of that talks to a boat.
+
+<a name="safety"></a>
+
+## ⚠️ Safety: read this before you install
 
 This integration commands a machine that physically moves your rudder.
 
-- **Field status of v2.1.0.** The Signal K backend has been tested end to end
-  against a real Signal K server (2.37.0) running the real signalk-autopilot plugin
-  (2.6.0), with a *simulated* EV-1 on the bus. It has **not yet commanded a real
-  pilot.** Everything this README says about what the pilot itself does (no
-  confirmation prompt, every keypress honoured, how it tacks) is an expectation
-  from the plugin's source and Raymarine's p70 manual, not an observation. Prove it
-  on your boat with the [dockside first-run checklist](#dockside-first-run-checklist)
-  before you rely on it.
-- **Someone must be able to reach STANDBY on the p70 at all times.** This remote is
-  a convenience layer, not a substitute for a watch.
+### Who is steering
+
+- **Someone must be able to reach STANDBY on the p70 at all times.** This remote
+  is a convenience layer, not a substitute for a watch.
+- **The pilot — not Home Assistant — does the steering.** If HA, WiFi, or
+  Signal K die, the pilot simply keeps steering its locked heading and you walk
+  back to the p70. With the Signal K backend nothing is sent to the pilot when
+  HA stops, restarts or reloads the integration. It follows that **a dead remote
+  cannot stop the pilot either.**
+
+### What the controls do
+
 - **With the Signal K backend, turning the Steering switch OFF puts the pilot in
-  STANDBY** — the boat is instantly hand-steering. That is exactly what the Standby
-  button on the p70 does; treat the switch with the same respect. Turning it ON
-  from Standby puts the pilot in **Auto**: it takes the helm on the heading the
-  boat has at that moment.
+  STANDBY** — the boat is instantly hand-steering. That is exactly what the
+  Standby button on the p70 does; treat the switch with the same respect.
+  Turning it ON from Standby puts the pilot in **Auto**: it takes the helm on
+  the heading the boat has at that moment.
+- **Nudges are bounded; `set_heading` is not.** A nudge button is one ±1° or
+  ±10° keypress. The *Target heading* dial accepts at most **30° per entry** (a
+  number box sends whatever is in it when it loses focus: "23" on the way to
+  "235"). The `set_heading` service has **no limit**: any course, however large
+  the turn, at once. `adjust_heading` takes up to ±180° and sends it as a run of
+  keypresses. In Wind mode the same keys change the wind angle (per the plugin's
+  README).
+- **`tack` turns the bow to the side you give, and nothing checks the wind.**
+  `direction` is **the way the bow turns**: `port` sends the -1 and -10 keys
+  together (Raymarine's "tack to port"), `starboard` the +1 and +10 keys. It is
+  a tack only if that is the side the wind is on; give the other side and you
+  are asking the pilot to turn away from the wind: a bear-away, possibly a gybe.
+  Nothing here checks the wind, and how far the pilot turns (its AutoTack angle,
+  and what it does in Auto rather than Wind vane mode) has not been verified.
 - **Keep the Steering switch away from voice assistants and bulk actions.** Home
-  Assistant exposes switches to Assist by default, and "turn off all switches", an
-  area-wide or `entity_id: all` action, or a scene reaches this one like any other:
-  off is Standby under way, on is Auto while somebody is steering by hand. Un-expose
-  it (Settings → Voice assistants → Expose) and keep it, and the Target heading
-  number, out of groups, scenes and "all" actions. The same goes for the **Standby
-  button**: a press is Standby under way, and a `button.press` aimed at an area or
-  at `all` presses it together with the nudges.
-- The pilot — not Home Assistant — does the steering. If HA, WiFi, or Signal K die,
-  the pilot simply keeps steering its locked heading and you walk back to the p70.
-  With the Signal K backend nothing is sent to the pilot when HA stops, restarts or
-  reloads the integration. It follows that a dead remote cannot stop the pilot
-  either.
-- **Nudges are bounded; `set_heading` is not.** A nudge button is one ±1° or ±10°
-  keypress. The *Target heading* dial accepts at most **30° per entry** (a number
-  box sends whatever is in it when it loses focus: "23" on the way to "235").
-  The `set_heading` service has **no limit**: any course, however large the turn,
-  at once. `adjust_heading` takes up to ±180° and sends it as a run of keypresses.
+  Assistant exposes switches to Assist by default, and "turn off all switches",
+  an area-wide or `entity_id: all` action, or a scene reaches this one like any
+  other: off is Standby under way, on is Auto while somebody is steering by
+  hand. Un-expose it (Settings → Voice assistants → Expose) and keep it, and the
+  Target heading number, out of groups, scenes and "all" actions. The same goes
+  for the **Standby button**: a press is Standby under way, and a `button.press`
+  aimed at an area or at `all` presses it together with the nudges.
+
+### What the remote tells you, and what it cannot
+
 - **"OK" after a nudge or a tack means the key was sent, not that the pilot
   turned.** The pilot does not acknowledge a keypress: watch the locked heading.
   Engage, disengage and `set_heading` are different: they return OK when the
   pilot's own broadcast shows the new mode or course.
 - **A disengage is OK only when the pilot itself has reported Standby after the
-  command.** Standby is always sent, also when the remote cannot see the pilot. If
-  the pilot then does not answer (switched off, or Signal K has lost the Raymarine
-  bus), the call fails with *"Standby was sent but is NOT confirmed: … check the
-  p70"*: the command went out and nobody knows whether the pilot acted on it. The
-  plugin's own "done" is not taken for an answer, because it reads Signal K's last
-  stored value, however old. While a Standby is in progress the remote sends
-  nothing else. An engage or course change still on its way to Signal K is
-  withdrawn first (its connection is reset), and so is a nudge or tack key that
-  Signal K has not acknowledged half a second later: what was still queued on
-  the Home Assistant side is then never delivered. What had already left it
-  cannot be recalled and can still be carried out, also after the Standby.
-- **Old data is never shown as current.** When the pilot's data is more than 10 s
-  old, the Steering switch, Pilot state and Locked heading go *unavailable*
+  command.** Standby is always sent, also when the remote cannot see the pilot.
+  If the pilot then does not answer (switched off, or Signal K has lost the
+  Raymarine bus), the call fails with *"Standby was sent but is NOT confirmed: …
+  check the p70"*: the command went out and nobody knows whether the pilot acted
+  on it. The plugin's own "done" is not taken for an answer, because it reads
+  Signal K's last stored value, however old.
+- **While a Standby is in progress the remote sends nothing else.** An engage or
+  course change still on its way to Signal K is withdrawn first (its connection
+  is reset), and so is a nudge or tack key that Signal K has not acknowledged
+  half a second later: what was still queued on the Home Assistant side is then
+  never delivered. What had already left it cannot be recalled and can still be
+  carried out, also after the Standby.
+- **Old data is never shown as current.** When the pilot's data is more than
+  10 s old, the Steering switch, Pilot state and Locked heading go *unavailable*
   instead of keeping their last value: "off" always means "the pilot says
   Standby". Unavailable means the remote cannot see the pilot, and nothing else:
   the pilot may be steering as before, or it may have lost power, in which case
   nobody is steering. Go to the helm.
-- **When the switch is unavailable, use the Standby button.** Home Assistant drops
-  an action on an unavailable entity without an error, so the greyed-out switch
-  cannot be turned off. The **Standby button** (Signal K backend) is available
-  whenever the integration is loaded and always sends the command, as does the
-  `disengage` service.
+- **When the switch is unavailable, use the Standby button.** Home Assistant
+  drops an action on an unavailable entity without an error, so the greyed-out
+  switch cannot be turned off. The **Standby button** (Signal K backend) is
+  available whenever the integration is loaded and always sends the command, as
+  does the `disengage` service.
+
+### Before you rely on it
+
+- **On a real pilot the Signal K backend has run at the dock only, on one
+  boat.** [Field status](#field-status) lists what was seen there. Everything
+  this documentation says about what has not been tried (how the boat answers
+  a nudge under way, `set_heading` and the dial, Wind vane and Track, how it
+  tacks, disengaging under way) is an expectation from the plugin's source and
+  Raymarine's p70 manual, not an observation. And that boat is not yours: prove
+  it on your boat with the [commissioning checklist](#commissioning-checklist)
+  before you rely on it.
 - **First trials:** dockside first, then open water, daylight, sea room; a ±1°
-  nudge before a ±10°. Use the [checklist](#dockside-first-run-checklist).
+  nudge before a ±10°. Use the [checklist](#commissioning-checklist).
 
-## How it works (Signal K backend)
+## Quick start
 
-Your Signal K server (for most people: **Venus OS Large on a Victron Cerbo GX**,
-which is on the NMEA2000 backbone through a VE.Can port) runs the
-[`signalk-autopilot`](https://github.com/SignalK/signalk-autopilot) plugin. That
-plugin speaks Raymarine's proprietary NMEA2000 messages: the **±1/±10 keypad
-presses** (PGN 126720), **mode changes** (PGN 126208; this integration sends Auto
-and Standby only), and **locked-heading commands**. Home Assistant sends mode and
-course commands to Signal K as REST requests, sends each keypress over the Signal K
-WebSocket (a frame on an open socket goes out exactly once, where an HTTP request
-can be silently repeated after a dropped connection: a doubled nudge), and mirrors
-the pilot's live state over that same WebSocket.
+Seven steps: two on the Signal K server, four in Home Assistant, and the last
+one at the dock and then under way. Before you start you need the pilot and its
+p70 working on their own, a Signal K server on the boat (on a Cerbo GX: Venus OS
+Large with Signal K enabled) and a Home Assistant, 2024.6 or newer, that can
+reach it. Steps 1, 2 and 4 have a longer version, with the reasons, in
+[Setup in detail][setup].
 
-```
-┌────────┐   WiFi/LAN   ┌────────────────┐  REST/WS   ┌──────────────┐  N2K (PGN 126720/126208) ┌──────────┐
-│ Phone  │─────────────▶│ Home Assistant │───────────▶│ Signal K     │─────────────────────────▶│ EV pilot │
-│ (±1/10)│              │ this integration│           │ (Cerbo GX)   │                          │ in AUTO  │
-└────────┘              └────────────────┘            └──────────────┘                          └──────────┘
-```
+**Coming from v1, which only knew the DataHub?** Read
+[Upgrading from v1](#upgrading-from-v1) before you add Signal K. On Signal K,
+`disengage` means **STANDBY**, and a v1 example automation calls it when SOG
+stays under 0.5 kn for 3 minutes.
 
-The plugin sends Raymarine's own keypad and mode messages, so **no confirmation
-prompt is expected**: each press should be one bounded course change in the pilot's
-normal Auto mode. That is the design, and it is still to be confirmed on a real
-pilot (see safety). The pilot is the source of truth: press +10 on the p70 itself
-and HA's readout updates too. A mode or course command counts as done when the
-pilot's own broadcast shows it, not when the plugin says so.
+### 1. Check that Signal K sees the pilot
 
-## Prerequisites (Signal K backend)
+The Signal K server must be connected to the NMEA2000 backbone the EV-1 is on.
+Open `http://venus.local:3000/signalk/v1/api/sources` (the Cerbo's IP works in
+place of `venus.local`) and find the entry whose `n2k.modelVersion` is
+`Raymarine EV-1 Course Computer`; its `n2k.src` is the pilot's address
+(normally 204): note it for step 2. With the pilot switched on,
+`steering.autopilot.state` in the Data Browser updates about once a second.
+Signal K shows that path on its own, without the plugin, so seeing it does not
+prove the plugin is installed.
 
-1. A **Signal K server connected to the NMEA2000 backbone the EV-1 is on**. The
-   tested path is a Victron **Cerbo GX**:
-   - Cable a VE.Can port to a spare N2K tee (Victron cable `ASS030520200`; no
-     terminator in that port's second RJ45; **remove the fuse** in the cable's power
-     lead — your backbone is already powered).
-   - Set that port's profile to *VE.Can & NMEA2000 (250 kbit/s)*.
-   - Switch to **Venus OS Large** (Settings → General → Firmware → Online updates →
-     Image type: Large; on older Venus versions Settings → Firmware → Online
-     updates) and enable Signal K.
-   - Signal K needs an NMEA 2000 connection on the CAN interface that port uses:
-     `can0` on the original Cerbo GX; on the Cerbo GX **MK2** and Ekrano, VE.Can 1
-     is `vecan0` (Signal K's preconfigured connection) and VE.Can 2 is `vecan1`.
-     If the Raymarine backbone is on a port without a connection, add one (Server →
-     Data Connections). The author's MK2 has the Victron bus on `vecan0` and the
-     Raymarine backbone on `vecan1`, through a second connection.
-   - **Check, and do not change a connection that passes:** open
-     `http://venus.local:3000/signalk/v1/api/sources` and find the entry whose
-     `n2k.modelVersion` is `Raymarine EV-1 Course Computer`; its `n2k.src` is the
-     pilot's address (normally 204). With the pilot switched on,
-     `steering.autopilot.state` in the Data Browser updates about once a second.
-     Signal K shows that path on its own, without the plugin, so seeing it does
-     not prove the plugin is installed.
-2. The **`signalk-autopilot` plugin**. In the Signal K Appstore, search for
-   "autopilot" (the package is `@signalk/signalk-autopilot`, listed as "Signal K
-   autopilot") and install it. Restart Signal K, then under
-   Server → Plugin Config → "Autopilot Control":
-   - Enable it, *Autopilot Type*: **Raymarine NMEA2000**.
-   - *Raymarine NMEA2000 ID*: the pilot's address from step 1, **204** unless yours
-     differs. The form says **"No EV-1 Found"** on this stack: expected, not an
-     error (its discovery looks for a field this Signal K version does not
-     publish). The plugin always sends to the configured ID and never updates it
-     by itself.
-   - Leave *Act as the Raymarine p70 control head (WARNING: unknown consequences)*
-     **unticked**.
-   - *Enable Autopilot V2 API* may stay on: with it the plugin re-publishes the
-     pilot state under its own name, and the integration ignores that copy once it
-     has seen the pilot's own NMEA 2000 data. (The plugin's README says KIP's
-     autopilot widget needs it off. Either setting works here.)
-   - The plugin's commands go out on **every** NMEA 2000 connection of the server,
-     so on a Cerbo they are also transmitted on the Victron VE.Can bus. They are
-     addressed to the pilot's ID and harmless there as long as no device on that
-     bus holds the same address (none does on the author's boat).
-3. If Signal K security is enabled, a **user with Read/Write (or Admin)
-   permission**. A read-only user can watch but not command, and the setup refuses
-   it. With security disabled, leave the username empty.
+- **It is there:** go on, and do not change a connection that passes.
+- **It is not:** follow [Setup in detail][setup]. It covers the cable from a
+  Cerbo GX to the backbone (**remove the fuse** in the cable's power lead: your
+  backbone is already powered), the port profile, Venus OS Large and the NMEA
+  2000 connection in Signal K.
 
-## Installation
+The Data Browser, and the Appstore and plugin settings of step 2, are on the
+Signal K admin page: `http://venus.local:3000/admin/`.
 
-**HACS:** ⋮ → Custom repositories → `https://github.com/hoittr/ha-datahub-autopilot`
+### 2. Install the signalk-autopilot plugin
+
+In the Signal K Appstore, search for "autopilot" (the package is
+`@signalk/signalk-autopilot`, listed as "Signal K autopilot") and install it.
+Restart Signal K, then under Server → Plugin Config → "Autopilot Control":
+
+- Enable it, *Autopilot Type*: **Raymarine NMEA2000**.
+- *Raymarine NMEA2000 ID*: the pilot's address from step 1, **204** unless yours
+  differs. With Signal K server 2.37.0 and plugin 2.6.0 the form says **"No
+  EV-1 Found"**: expected, not an error. The plugin always sends to the
+  configured ID and never updates it by itself.
+- Leave *Act as the Raymarine p70 control head (WARNING: unknown consequences)*
+  **unticked**.
+- *Enable Autopilot V2 API* may stay on. Either setting works here.
+- Save the form.
+
+The plugin's commands go out on **every** NMEA 2000 connection of the server,
+so on a Cerbo they are also transmitted on the Victron VE.Can bus. They are
+addressed to the pilot's ID and harmless there as long as no device on that
+bus holds the same address.
+
+If Signal K security is enabled, you need a **user with Read/Write (or Admin)
+permission**. A read-only user can watch but not command, and the setup refuses
+it. With security disabled, leave the username empty.
+
+### 3. Install the integration
+
+Needs Home Assistant 2024.6 or newer. In [HACS][hacs]: ⋮ →
+Custom repositories → `https://github.com/hoittr/ha-datahub-autopilot`
 (Integration) → Download → restart HA.
 
-**Manual:** copy `custom_components/datahub_autopilot/` into `config/custom_components/`
-and restart. **Release zip:** unzip `datahub_autopilot-<version>.zip` into
-`config/custom_components/`.
+This button opens the repository in HACS on your own Home Assistant:
 
-Needs Home Assistant 2024.6 or newer. The test suite runs on 2024.6 (Python 3.12),
-2025.4 (Python 3.13) and 2026.10 (Python 3.14).
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=hoittr&repository=ha-datahub-autopilot&category=integration)
 
-## Upgrading from v1
+On the author's Home Assistant 2026.12 a store panel called Marketplace stands
+in place of HACS: it lists this repository with its GitHub description and
+releases, and asks you to accept a risk warning once before it installs or
+updates anything.
 
-v1 only knew the DataHub. v2 kept the service names and entity ids, but on a Signal
-K remote they now command the real pilot. Before you add Signal K:
+Without HACS: copy `custom_components/datahub_autopilot/` into
+`config/custom_components/` and restart, or unzip
+`datahub_autopilot-<version>.zip` from the [releases page][releases] into
+`config/custom_components/` and restart.
 
-1. **Search your automations and scripts for `datahub_autopilot.` calls.** The v1
-   examples shipped a "disengage when stationary" automation that calls
-   `datahub_autopilot.disengage` when SOG stays under 0.5 kn for 3 minutes. On
-   Signal K, `disengage` means **STANDBY**: stemming a tide or becalmed in Auto,
-   that automation would hand you the helm unasked. Delete it. The v1 "watchdog
-   disengaged" alert (`event_data: auto: true`) never fires on Signal K, and the v1
-   "engaged" message tells you to select TRACK. Start again from the current
-   `examples/automations.yaml`.
-2. **Delete the DataHub entry before you add Signal K** (or give the new remote
-   another name). Both default to "Autopilot remote", and entity ids come from the
-   name: the ids in this README, the dashboard and the examples belong to whichever
-   entry had the name first. The setup now refuses a second remote with a name
-   already in use. If you added Signal K next to the DataHub entry under v2.0.0,
-   your Signal K entities carry `_2` ids (`switch.autopilot_remote_steering_2`, …)
-   and the documented ids still drive the DataHub entry: delete both entries and
-   add Signal K again.
-3. **With more than one remote, say which one you mean.** Every service except
-   `disengage` now refuses to act until you pass `config_entry_id`; `disengage`
-   goes to all of them (see [Services](#services)).
+### 4. Add the remote
 
-A DataHub entry upgraded from v1 keeps its entity ids, including
-`binary_sensor.autopilot_remote_datahub_link`. There is no way back: v1.0.0 cannot
-load an entry that v2 has migrated (from reading the code; not tried).
+Settings → Devices & Services → Add Integration → **Marine Autopilot Remote**,
+or this button:
 
-Also new in 2.1.0, if you ran 2.0.0: entities go *unavailable* instead of showing
-old data (a test for the switch being `off` now matches only a live Standby);
-`engage` never takes the pilot out of Wind or Track; the dial is limited to 30° per
-entry; the engaged event's `heading` can be `null`; a Signal K entry can be
-edited with **Reconfigure**; there is a **Standby button** that works while the
-switch is unavailable; `disengage` fails unless the pilot itself confirms Standby;
-a course command that would have to wait more than 2 s for another one is
-dropped instead of being sent late; an engage or course change that Signal K
-does not answer is withdrawn (its connection is reset, so that nothing is left
-queued on the Home Assistant side); nothing else is sent while a Standby is in
-progress; and `advance_waypoint` needs the pilot live in Track.
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=datahub_autopilot)
 
-## Configuration
+1. *Backend*: **Signal K (Cerbo GX / recommended)**.
+2. *Signal K host* and *Port*: the form offers `venus.local` and `3000`.
+   `venus.local` does not resolve from every HA install: if the setup cannot
+   reach the server, try the Cerbo's IP.
+3. *Username* and *Password*: only if Signal K security is enabled. With
+   security disabled, leave the username empty.
+4. *Use SSL/TLS* and *Verify the SSL certificate*: leave them as they are
+   unless your server uses SSL ([Setup in detail][setup]).
+5. *Name*: keep **Autopilot remote**. The entity ids are built from the name,
+   and the example dashboard and automations use the ids this name gives.
 
-Settings → Devices & Services → Add Integration → **Marine Autopilot Remote**:
+Before it finishes, the flow checks that the server is a Signal K server, that
+a secured server was given a login, that the login works, that the user is not
+read-only, and that the signalk-autopilot plugin is installed and enabled (when
+the server can tell; an older server that cannot is let through). These checks
+only read: nothing is sent to the pilot during setup. If the setup stops with
+an error, look the message up in [Troubleshooting][troubleshooting].
 
-1. **Pick the backend** — Signal K (recommended) or DataHub Track-mode (legacy).
-2. Signal K: host (`venus.local` or the Cerbo's IP), port (`3000`), optional
-   username/password, *Use SSL/TLS*, *Verify the SSL certificate* (only used with
-   SSL; turn it off for Signal K's own self-signed certificate) and a name. Before
-   it finishes, the flow checks that the server is a Signal K server, that a
-   secured server was given a login, that the login works, that the user is not
-   read-only, and that the signalk-autopilot plugin is installed and enabled (when
-   the server can tell; an older server that cannot is let through). These checks
-   only read: nothing is sent to the pilot during setup.
-3. DataHub: the DataHub's IP (see the legacy section below).
+### 5. Un-expose the Steering switch
 
-The name must differ from every other autopilot remote, because the entity ids are
-built from it.
+Do this as soon as the entities exist. Home Assistant exposes switches to Assist
+by default, and "turn off all switches" reaches this one like any other: off is
+Standby under way, on is Auto while somebody is steering by hand. Un-expose
+`switch.autopilot_remote_steering` (Settings → Voice assistants → Expose), and
+keep the switch, the Standby button and the Target heading number out of
+groups, scenes and "all" actions. [Safety](#safety) has the full rule.
 
-To change the host, port, SSL settings or credentials of a Signal K remote later
-(for example after enabling Signal K security), open the entry's ⋮ menu →
-**Reconfigure**. It runs the same checks and keeps entity ids and history.
-*Configure* only holds the DataHub streaming options.
+### 6. Add the dashboard
 
-## Entities
+Open [`examples/dashboard-remote.yaml`][dashboard-yaml]
+([as plain text][dashboard-yaml-raw]), copy all of it and paste it into a
+manual card: Dashboard → Edit → Add card → Manual. It uses core cards only, and
+its entity ids assume the name "Autopilot remote".
 
-With the default name ("Autopilot remote"):
+- One tap on a nudge card is one real course change, with no confirmation.
+- A tap on a greyed-out nudge card does nothing and shows no error, and neither
+  does the switch while it is unavailable.
+- The STANDBY card is never greyed out: one tap sends Standby (attend the helm),
+  and an error after it means the pilot did not confirm.
 
-| Entity | Purpose |
-|---|---|
-| `switch.autopilot_remote_steering` | **Engage / disengage.** Signal K: on = the pilot is steering (Auto, Wind vane or Track), off = the pilot says Standby. Turning it on engages Auto, from Standby only; turning it off sends Standby. DataHub: start/stop streaming. Attributes: `backend`, `heading_source`, `last_disengage_reason`, `pilot_state` (Signal K), and while engaged `engaged_at` (when the remote saw the pilot engage) and `auto_stop_in_s` (DataHub). |
-| `button.autopilot_remote_port_10` / `_port_1` / `_starboard_1` / `_starboard_10` | Course nudges: one Raymarine keypress each on Signal K. Available while the pilot is in Auto or Wind (Signal K) or while streaming is engaged (DataHub). |
-| `button.autopilot_remote_standby` | **Standby, always available** (Signal K only). Sends Standby whatever the remote knows about the pilot, also while the switch is unavailable. Fails unless the pilot itself confirms; the error says whether the command went out. |
-| `sensor.autopilot_remote_locked_heading` | **The readout**: the pilot's locked heading in whole degrees (°M on Signal K; °T on DataHub). Unknown when not engaged. |
-| `sensor.autopilot_remote_pilot_state` | Standby / Auto / Wind vane / Track (Signal K only). |
-| `number.autopilot_remote_target_heading` | Dial an absolute course (Signal K: Auto mode only). At most **30° per entry** from the locked heading shown; for more, use the `set_heading` service. |
-| `sensor.autopilot_remote_boat_heading` | Live boat heading (°M on Signal K; °T on DataHub). |
-| `sensor.autopilot_remote_speed_over_ground` | SOG (kn). |
-| `sensor.autopilot_remote_rudder_angle` | Rudder angle (diagnostic). Needs a rudder reference on the bus; without one it stays unknown. |
-| `binary_sensor.autopilot_remote_data_link` | Link to Signal K / DataHub is up (diagnostic). On Signal K it says nothing about the pilot: see below. Installs upgraded from v1 keep the old id `…_datahub_link`. |
-| `sensor.autopilot_remote_streamed_heading` | DataHub only (diagnostic): the ramped heading actually on the wire. |
+The dashboard's labels are not always the names this page uses. Its top row,
+*Pilot (Auto / Standby)*, is the Steering switch. *LOCKED* and *Boat* are the
+Locked heading and the Boat heading, *Dial a course* is the Target heading
+number, and *Link* (the entity Home Assistant names Data link) reads
+*Connected* when it is on.
 
-**What "unavailable" means (Signal K backend).** Signal K never expires a value and
-replays its cache to every new connection, so the integration judges each value by
-its own timestamp against the server's clock:
+With the pilot in Standby the dashboard should show Link on, Pilot state
+*Standby*, the Steering switch off and the nudge buttons greyed out: that is
+where step 1 of the checklist starts. [Dashboard and automations][dashboard]
+goes through the cards one by one.
 
-- The Steering switch, Pilot state and Locked heading are available only while the
-  link is up **and** the pilot's own state message is less than 10 s old. The nudge
-  buttons and the dial additionally need Auto/Wind and Auto.
-- Boat heading, SOG and rudder angle are available while the link is up and read
-  *unknown* when their own data is older than 10 s.
-- So: Data link on with the switch unavailable means Signal K is reachable but the
-  pilot is silent (switched off, or its bus connection is down).
-- A pilot mode the integration does not know shows the switch as *unknown*: neither
-  on nor off.
-- Home Assistant **silently skips** an action on an unavailable entity:
-  `button.press` on a greyed-out nudge and `switch.turn_off` on an unavailable
-  switch report success and send nothing. In automations, scripts and voice
-  commands call the services below instead: they say why nothing was sent, and
-  `datahub_autopilot.disengage` sends Standby even when the remote is blind.
-- The **Standby button** is the exception: it is never unavailable while the
-  integration is loaded, so on a dashboard it still works when the switch is
-  greyed out.
+### 7. Run the checklist
 
-## Services
+The remote is installed, not commissioned. Before you use it for anything else,
+run the [commissioning checklist](#commissioning-checklist), the next section:
+steps 1 to 6 at the dock, with a hand near the p70, then steps 7 to 12 under
+way, with sea room, in daylight. You may have no internet connection out there:
+save or print the checklist before you leave.
 
-Every service takes an optional `config_entry_id` naming the remote it is for. With
-one remote you never need it. With several (say Signal K next to a leftover DataHub
-entry) every service except `disengage` refuses to guess: *"Several autopilot
-remotes are loaded (…): pass config_entry_id to say which one this command is for.
-Nothing was sent"*. `disengage` without an id, or with one that matches no loaded
-remote, goes to **all** remotes. In the UI pick the remote in the *Autopilot
-remote* field; in YAML a template finds the id from any of the remote's entities:
+<a name="dockside-first-run-checklist"></a>
 
-```yaml
-service: datahub_autopilot.adjust_heading
-data:
-  degrees: -10
-  config_entry_id: "{{ config_entry_id('switch.autopilot_remote_steering') }}"
-```
+## Commissioning checklist
 
-Errors from a service start with the remote's name and backend, e.g. *"Autopilot
-remote (Signal K): Pilot is in 'standby' — nudges need Auto or Wind mode (engage
-first)"*.
+The dockside steps below were run on the author's boat on 2026-12-18, with
+v2.1.0, and behaved as written ([Field status](#field-status)). Your pilot, bus
+and network are not that boat's, so on your boat the first use is still a
+commissioning trial.
 
-```yaml
-# Nudge: whole degrees, sent as ±10 and ±1 keypresses 0.3 s apart
-# (-23 = -10, -10, -1, -1, -1). Signal K: pilot in Auto or Wind.
-service: datahub_autopilot.adjust_heading
-data:
-  degrees: -10
-```
+> [!CAUTION]
+> Keep a hand near the p70, and stop at the first step that does not behave as
+> described: press STANDBY on the p70 and steer by hand.
 
-OK means every key was sent. A run stops if the pilot leaves Auto/Wind, if
-`disengage` is called or if a key is not acknowledged, and the error says how far
-it got: *"applied 3 of 12 keypresses (-30 of -120 deg): …"*. In Wind mode the same
-keys change the wind angle (per the plugin's README).
-
-A fraction is rounded to the nearest whole degree, halves away from zero (0.5 is
-one key, 2.5 is three); an amount of less than half a degree is refused, not
-reported as done.
-
-Course commands (`adjust_heading`, the nudge buttons, `set_heading`, the dial,
-`tack` and `advance_waypoint`) run one at a time. One that finds another still
-running waits at most 2 s and then fails with *"another course command is in
-progress; nothing was sent"*: a key goes out when it is pressed or not at all,
-never ten seconds later behind a course change the pilot was slow to confirm.
-For up to a second after a mode change the plugin can refuse one of them for the
-mode the pilot has just left; the plugin has then sent nothing, and the command
-is offered once more after 1 s, once per call, if the pilot still reports a mode
-that allows it and no `disengage` has come.
-
-```yaml
-# Dial an absolute course, however large the turn (0-360; Signal K: degrees
-# magnetic, pilot in Auto; DataHub: degrees true)
-service: datahub_autopilot.set_heading
-data:
-  heading: 235
-```
-
-On Signal K this returns OK when the pilot reports a locked heading within 1° of
-the request, and fails after 10 s with *"the pilot did not confirm the new course
-(locked heading reads …)"*.
-
-```yaml
-# Engage: Signal K puts the pilot in Auto, from Standby only
-service: datahub_autopilot.engage
-```
-
-Already in Auto: nothing is sent. Steering in Wind or Track: refused (*"already
-steering in wind; mode not changed"*). No live pilot data: refused (*"pilot state
-unknown (no live data from the pilot)"*).
-
-```yaml
-# Disengage: Signal K sends STANDBY (attend the helm). Always sent, whatever
-# the remote believes the pilot's state to be; also stops a running nudge.
-service: datahub_autopilot.disengage
-```
-
-On Signal K this returns OK when the pilot itself reports Standby after the
-command (over the stream; when the stream is down, read from Signal K's REST API).
-If the plugin says done but the pilot stays silent, it fails after a few seconds
-with *"Standby was sent but is NOT confirmed: Signal K has no live data from the
-pilot, check the p70"*. It also drops every course command that was still waiting
-for its turn (*"stopped by a disengage command; nothing was sent"*), and until it
-returns every other command to that remote is refused (*"a Standby command is in
-progress; nothing was sent"*); a second `disengage` is sent like the first.
-Unlike the other services it is never rejected for its data or its target: a
-target, an `entity_id`, extra fields or an empty `config_entry_id` are ignored,
-so an automation written for v2.0.0 still gets its Standby out. A
-`config_entry_id` that matches no loaded remote (an entry that was deleted and
-added again has a new id) sends Standby to **all** loaded remotes and logs a
-warning naming the id. Only with no remote loaded at all is it an error.
-
-```yaml
-# Auto-tack, the p70's two-key tack (Signal K only; pilot in Auto or Wind)
-service: datahub_autopilot.tack
-data:
-  direction: port
-```
-
-`direction` is **the way the bow turns**: `port` sends the -1 and -10 keys together
-(Raymarine's "tack to port"), `starboard` the +1 and +10 keys. It is a tack only if
-that is the side the wind is on; give the other side and you are asking the pilot
-to turn away from the wind: a bear-away, possibly a gybe. Nothing here checks the
-wind, and how far the pilot turns (its AutoTack angle, and what it does in Auto
-rather than Wind vane mode) has not been verified.
-
-```yaml
-# Send the Raymarine "advance waypoint" command (Signal K only). Accepted only
-# while the pilot is live in Track mode; otherwise nothing is sent.
-service: datahub_autopilot.advance_waypoint
-```
-
-## Events
-
-| Event | Data |
-|---|---|
-| `datahub_autopilot_engaged` | `entry_id`, `heading`, `source` |
-| `datahub_autopilot_disengaged` | `entry_id`, `reason`, `auto`, `last_heading` |
-
-Signal K backend: both come from the pilot's own state broadcast, so they fire the
-same way whether the change was made in HA or on the p70.
-
-- **engaged**: the pilot went from Standby to Auto, Wind or Track. `heading` is the
-  locked heading the pilot reported for this engagement (whole °M). The event waits
-  up to 2 s for it; if the pilot reports none in that time, `heading` is `null`, so
-  templates must allow for that. `source` reads e.g. `pilot state -> auto`.
-- **disengaged**: the pilot went to Standby. `reason` reads `pilot state ->
-  standby`, `auto` is always `false`, `last_heading` is the last locked heading
-  seen, or `null`.
-- Nothing fires for a change between Auto, Wind and Track, for the state found when
-  Home Assistant starts or the integration is reloaded, or when the pilot's data
-  goes stale or the link drops (for that, watch the Steering switch going
-  `unavailable`). If the pilot changed mode while the remote could not see it, the
-  event fires when its data is back.
-- **A pilot that loses power fires no disengaged event.** It stops talking, so all
-  the remote sees is the Steering switch going from `on` to `unavailable`: the same
-  as a dropped link. The third example automation alerts on exactly that, and its
-  message says what is known: the remote cannot see the pilot, which may or may
-  not still be steering.
-
-DataHub backend: engaged when streaming starts (`heading` in °T, `source` is `heading
-sensor (HDT)` or `COG`), disengaged when it stops. `auto` is `true` when a watchdog,
-an internal error or a reload/shutdown stopped the stream rather than you.
-
-## Dashboard
-
-Ready to paste (`examples/dashboard-remote.yaml`), core cards only. The nudge cards
-need the explicit `tap_action`: without it a tap on a button entity only opens its
-more-info dialog. With it, one tap is one real course change, with no confirmation.
-
-```yaml
-type: vertical-stack
-cards:
-  - type: entities
-    entities:
-      - entity: switch.autopilot_remote_steering
-        name: Pilot (Auto / Standby)
-      - entity: sensor.autopilot_remote_pilot_state
-        name: Pilot state
-      - entity: binary_sensor.autopilot_remote_data_link
-        name: Link
-  - type: button
-    entity: button.autopilot_remote_standby
-    name: STANDBY
-    icon: mdi:hand-back-left
-    icon_height: 60px
-    tap_action:
-      action: call-service
-      service: button.press
-      target:
-        entity_id: button.autopilot_remote_standby
-    hold_action:
-      action: none
-  - type: glance
-    columns: 3
-    entities:
-      - entity: sensor.autopilot_remote_locked_heading
-        name: LOCKED
-      - entity: sensor.autopilot_remote_boat_heading
-        name: Boat
-      - entity: sensor.autopilot_remote_speed_over_ground
-        name: SOG
-  - type: horizontal-stack
-    cards:
-      - type: button
-        entity: button.autopilot_remote_port_10
-        name: −10°
-        icon: mdi:rotate-left
-        icon_height: 60px
-        tap_action:
-          action: call-service
-          service: button.press
-          target:
-            entity_id: button.autopilot_remote_port_10
-        hold_action:
-          action: none
-      - type: button
-        entity: button.autopilot_remote_port_1
-        name: −1°
-        icon: mdi:chevron-left
-        icon_height: 60px
-        tap_action:
-          action: call-service
-          service: button.press
-          target:
-            entity_id: button.autopilot_remote_port_1
-        hold_action:
-          action: none
-      - type: button
-        entity: button.autopilot_remote_starboard_1
-        name: +1°
-        icon: mdi:chevron-right
-        icon_height: 60px
-        tap_action:
-          action: call-service
-          service: button.press
-          target:
-            entity_id: button.autopilot_remote_starboard_1
-        hold_action:
-          action: none
-      - type: button
-        entity: button.autopilot_remote_starboard_10
-        name: +10°
-        icon: mdi:rotate-right
-        icon_height: 60px
-        tap_action:
-          action: call-service
-          service: button.press
-          target:
-            entity_id: button.autopilot_remote_starboard_10
-        hold_action:
-          action: none
-  - type: entities
-    entities:
-      - entity: number.autopilot_remote_target_heading
-        name: Dial a course (max 30° per entry)
-```
-
-A tap on a greyed-out nudge card does nothing and shows no error (see
-[Entities](#entities)), and neither does the switch while it is unavailable. The
-STANDBY card is never greyed out: one tap sends Standby (attend the helm), and an
-error after it means the pilot did not confirm. It exists on the Signal K backend
-only; on a DataHub remote delete that card. More automations (pilot-disengaged
-phone alert, remote-blind alert, voice steering scripts) in
-`examples/automations.yaml`.
-
-## Dockside first-run checklist
-
-The Signal K backend has not been run against a real pilot yet, so the first use is
-a commissioning trial. Keep a hand near the p70, and stop at the first step that
-does not behave as described: press STANDBY on the p70 and steer by hand.
+Some steps call a service such as `adjust_heading`. Do that in Home Assistant
+under Developer tools → Actions (called Services before Home Assistant 2024.8):
+choose the action, for example `datahub_autopilot.adjust_heading`, fill in its
+field and press Perform action.
 
 **At the dock** (in Auto the pilot moves the rudder, and a moored boat cannot
 answer it: keep clear of the wheel and keep each spell in Auto short):
@@ -570,6 +456,9 @@ answer it: keep clear of the wheel and keep each spell in Auto short):
 
 **Under way, with sea room, in daylight:**
 
+Steps 7 to 12 have not been run on a real pilot yet: what they describe is what
+is expected, not what has been seen.
+
 7. Engage from HA and repeat step 5: the boat turns the right way (port buttons
    turn the bow to port) by the right amount, and the switch stays on throughout.
 8. Call `set_heading` for a course 10-20° off the present one: the call returns OK
@@ -597,105 +486,178 @@ answer it: keep clear of the wheel and keep each spell in Auto short):
 12. Disengage from HA with a hand on the wheel: the helm is free at once and HA
     reports no error.
 
-## Troubleshooting (Signal K backend)
+If a step does not behave as described, [open an issue][issues]: give the
+versions of the pilot, Signal K server, plugin and Home Assistant, the step
+number and what the p70 showed, and attach the diagnostics download (see
+[If something looks wrong](#if-something-looks-wrong)). A report from a boat on
+which the steps passed is as welcome.
 
-Setup:
+## If something looks wrong
 
-| Symptom | Cause / fix |
+When in doubt, go to the helm: press STANDBY on the p70 and steer by hand.
+
+| What you see | What it means, and what to do |
 |---|---|
-| *"Could not reach the server…"* | Wrong host/port, or HA can't reach the Cerbo. `venus.local` does not resolve from every HA install: try the Cerbo's IP. From the HA host: `curl http://venus.local:3000/signalk`. |
-| *"This Signal K server has security enabled…"* | Security is on and no username was given. Enter a user with Read/Write permission (Signal K admin UI → Security → Users). |
-| *"Signal K rejected the username/password."* | Wrong user name or password. (With security off any username is accepted and kept for the day security is switched on.) |
-| *"This Signal K user is read-only…"* | Give the user Read/Write, or use another user. |
-| *"The signalk-autopilot plugin is not installed or not enabled…"* | Install and enable it, restart Signal K (Prerequisites, step 2). |
-| *"Another autopilot remote already uses this name…"* | See [Upgrading from v1](#upgrading-from-v1). |
-
-In use:
-
-| Symptom | Cause / fix |
-|---|---|
-| Everything unavailable, Link **off** | HA has no connection to Signal K; it retries by itself (after 5 s, then more slowly, up to 60 s). The HA log says why, once per outage. If it says *"Signal K requires a login"* or *"Signal K rejected the username/password"*, security was switched on or the credentials changed: use **Reconfigure**. |
-| Switch, Pilot state and Locked heading unavailable, Link **on** | Signal K is up but has heard nothing from the pilot for 10 s: pilot or instruments off, or Signal K's connection to the Raymarine bus is down. The pilot may still be steering, or may have lost power: go to the helm. The Standby button and `disengage` still send Standby. |
-| Buttons greyed out | The pilot isn't in Auto/Wind, or its data is stale. Engage first (switch, or Auto on the p70). |
-| Rudder angle stays unknown | Signal K has no `steering.rudderAngle`: the pilot only sends it when a rudder reference transducer is fitted (the author's boat sends none). |
-| *"pilot state unknown (no live data from the pilot)"* | The command was refused because the remote cannot see the pilot (row two). `disengage` and the Standby button are still sent. |
-| *"Standby was sent but is NOT confirmed: … check the p70"* | Standby went out, the plugin took it, and the pilot did not report Standby afterwards: it is silent (*"Signal K has no live data from the pilot"*, *"the pilot has not reported since the command"*) or still reports another mode (*"the pilot still reports 'auto'"*). Look at the p70 and steer by hand if in doubt; then see row two. If the part in between is *"Signal K gave no answer within 10 s (timed out); …"*, Signal K itself did not answer and nobody knows whether the plugin took the command: see the two timeout rows below. |
-| *"Signal K has no handler for this command: is the signalk-autopilot plugin installed and enabled?"* | Signal K answered `PUT not supported for steering.autopilot…`: the plugin is missing, disabled, or Signal K was not restarted after installing it. Pilot state still displays without the plugin. |
-| *"Autopilot command failed: Did not receive change confirmation standby != auto"* on engage/disengage | The plugin sent the mode command, and for 7 s the pilot did not report the new mode: the command is not reaching the pilot, or the pilot did not accept it. Check the plugin's *Raymarine NMEA2000 ID* against the pilot's address (Prerequisites, step 1), and what the p70 shows. |
-| *"…the pilot did not confirm the new course (locked heading reads …)"* | Same cause, for `set_heading` and the dial. (The plugin's own "Did not receive change confirmation" verdict on a course change is ignored: it compares rounded numbers for exact equality and fails even when the pilot obeyed.) |
-| Nudges or tack report OK but the pilot doesn't react | OK only means the key was sent. Same checks as the two rows above. |
-| *"Autopilot command failed: Autopilot not in auto or wind mode (refused twice; pilot state reads 'auto')"* (nudge); the same with *"…not in wind or auto mode…"* (tack), *"…not in auto mode…"* (`set_heading`, dial), *"…not in track mode…"* (`advance_waypoint`) | The plugin refused the command, twice and 1 s apart, although the pilot itself reports a mode that allows it: the plugin's view of the pilot lags by more than the second it can take after a mode change. Nothing was sent to the pilot. Look at `steering.autopilot.state` in Signal K's Data Browser, then try again. Without the part in brackets the command was not offered again: the pilot had left the mode by then, or the one retry of a nudge run was already used. |
-| *"Pilot is in 'auto' — advancing a waypoint needs Track mode"* | `advance_waypoint` is sent only while the pilot is live in Track. |
-| *"a Standby command is in progress; nothing was sent"* | The command came while a `disengage` (or the switch going off, or the Standby button) had not returned yet. Nothing but another Standby is sent in that time. Wait for the Standby to finish, look at the pilot state, then decide again. |
-| *"applied 3 of 12 keypresses (-30 of -120 deg): …"* | A nudge run stopped part-way, for the reason after the colon. Read the locked heading before sending anything else. |
-| *"Not connected to Signal K at … — nothing was sent"* | The link dropped just as a nudge, tack or waypoint advance was about to go out: they need the live link (row one). |
-| *"another course command is in progress; nothing was sent"* | A nudge, tack or course change found another one still running after 2 s (usually a `set_heading` waiting for the pilot to confirm) and was dropped. Nothing was sent: read the locked heading, then send it again if you still want it. |
-| *"stopped by a disengage command; nothing was sent"* | The command was waiting for its turn when `disengage` (or the switch, or the Standby button) was used. It was dropped, also if the Standby itself failed. |
+| Everything except the Standby button unavailable, Link **off** | HA has no connection to Signal K; it retries by itself. If the pilot was steering it simply keeps steering its locked heading: walk back to the p70. The Standby button and `disengage` still try to send Standby, but without a connection it may not go out: an error after it means the pilot did not confirm Standby. |
+| Switch, Pilot state and Locked heading unavailable, Link **on** | Signal K is up but has heard nothing from the pilot for 10 s. The pilot may still be steering, or may have lost power: go to the helm. The Standby button and `disengage` still send Standby. |
+| *"Standby was sent but is NOT confirmed: … check the p70"* | Standby went out and the pilot did not report Standby afterwards, or Signal K itself did not answer and nobody knows whether the plugin took the command. Look at the p70 and steer by hand if in doubt. |
+| *"Standby could NOT be sent: Signal K gave no connection within 10 s (timed out), check the p70"* | The pilot has not been told anything: go to the helm. |
+| An error that says *"what had already left it may still be carried out, even late"* | Signal K did not answer an engage or a course change in time (usually a stalled Wi-Fi link), and the request was withdrawn. A request that had already left Home Assistant (held by a network hop on the way, or by a Signal K server that hangs) cannot be recalled: it is carried out when that recovers, which was measured at 20 s after the error. So watch the pilot state, and do not take the failure to mean that nothing will happen. An engage or a course change that was still on its way to Signal K when `disengage` (or the switch, or the Standby button) was used is withdrawn in the same way: look at the pilot state after the Standby. |
+| An error that ends *"…the command may or may not have reached the pilot"*, or reads *"stopped by a disengage command: the request could not be withdrawn from its connection and may still reach the pilot"* | The connection could not be reset (the HA log says *"Late delivery protection is unavailable with this aiohttp version"*), and the request can also arrive late from Home Assistant's own side. Watch the pilot state, and look at it again after the Standby. |
 | *"Signal K did not acknowledge the keypress within 5 s (timed out); it may or may not have been sent"* | Signal K did not answer a keypress: usually a stalled Wi-Fi link. The integration resets the connection at once, so nothing still queued on the Home Assistant side is delivered when the link recovers. A key that Signal K had already received can still be carried out. Link goes off and comes back by itself. Read the locked heading before pressing again. A key that is still unacknowledged half a second after a `disengage` is ended the same way, without waiting out the 5 s; its call then fails with *"the Signal K stream closed before the keypress was acknowledged; it may or may not have been sent"*. |
-| *"Signal K request failed: no answer within 10 s (timed out); the request was withdrawn: nothing still queued on the Home Assistant side will be delivered, but what had already left it may still be carried out, even late"* | Signal K did not answer an engage or a course change in time: usually a stalled Wi-Fi link. The integration reset that connection before closing it, so what was still queued on the Home Assistant side is not delivered when the link recovers. A request that had already left Home Assistant (held by a network hop on the way, or by a Signal K server that hangs) cannot be recalled: it is carried out when that recovers, which was measured at 20 s after the error. So watch the pilot state, and do not take the failure to mean that nothing will happen. For Standby the same reads *"Standby was sent but is NOT confirmed: Signal K gave no answer within 10 s (timed out); the request was withdrawn: nothing still queued on the Home Assistant side will be delivered, but what had already left it may still be carried out, even late, check the p70"*. If it ends *"…the command may or may not have reached the pilot"* instead, the connection could not be reset (the HA log says *"Late delivery protection is unavailable with this aiohttp version"*) and the request can also arrive late from Home Assistant's own side. |
-| *"Signal K request failed: no connection within 10 s (timed out); nothing was sent"* | The same stalled link, with no connection to Signal K open for the command: none came about in time, so nothing was written and nothing can arrive later. For Standby it reads *"Standby could NOT be sent: Signal K gave no connection within 10 s (timed out), check the p70"*: the pilot has not been told anything, go to the helm. |
-| *"stopped by a disengage command: the request was withdrawn: nothing still queued on the Home Assistant side will be delivered, but what had already left it may still be carried out, even late"* | An engage or a course change was still on its way to Signal K when `disengage` (or the switch, or the Standby button) was used. It was withdrawn in the same way before the Standby went out. If it reads *"stopped by a disengage command: the request could not be withdrawn from its connection and may still reach the pilot"*, the connection could not be reset (see the log line above): look at the pilot state after the Standby. |
-| *"Nothing was sent: Signal K reports that this connection has no write permission…"* | The Signal K user is read-only, or the server lets you read without a login but not command. **Reconfigure** with a Read/Write user, or give the user Read/Write in Signal K: the integration asks again at the next command, without a reconnect (a nudge can still be refused for up to a minute after the change). |
-| *"Signal K refused the command: this connection has no write permission…"* | The same, found out by Signal K itself after the command was sent to it. |
-| *"Refusing a 143° change from the Target heading dial (limit 30° per entry)…"* | The dial's limit. For a big course change call `set_heading`. |
-| Everything dead after a Venus firmware update | Root password resets (SSH keys survive). Signal K config and plugins live on `/data` and survive. Check that the EV-1 is still listed under Signal K's sources (Prerequisites, step 1). |
+| *"applied 3 of 12 keypresses (-30 of -120 deg): …"* | A nudge run stopped part-way, for the reason after the colon. Read the locked heading before sending anything else. |
+| *"a Standby command is in progress; nothing was sent"* | The command came while a `disengage` (or the switch going off, or the Standby button) had not returned yet. Nothing but another Standby is sent in that time. Wait for the Standby to finish, look at the pilot state, then decide again. |
+| *"another course command is in progress; nothing was sent"* | A nudge, tack or course change found another one still running after 2 s (usually a `set_heading` waiting for the pilot to confirm) and was dropped. Nothing was sent: read the locked heading, then send it again if you still want it. |
+| Nudges or tack report OK but the pilot doesn't react | OK only means the key was sent. Read the locked heading before pressing again. After a tack, do not call it again: tack from the p70. |
+| Buttons greyed out | The pilot isn't in Auto/Wind, or its data is stale. A tap sends nothing and shows no error. Engage first (switch, or Auto on the p70). |
 | Locked heading differs from the p70 by a constant amount | This integration shows **magnetic**. The p70 shows magnetic or true depending on its own setting; the difference is your local variation. |
 
-Settings → Devices & Services → the remote → ⋮ → **Download diagnostics** shows what
-the integration currently sees (link, pilot state, the age of each value, whether
-it is logged in and may write, and `late_delivery_protection`: whether a command
-that gets no answer can be withdrawn). Credentials are redacted and no position
-is included.
+The messages are quoted word for word, but on the screen they do not come
+first: Home Assistant can put words of its own in front, and an error from a
+service starts with the remote's name and backend
+(*Autopilot remote (Signal K): …*).
+
+Settings → Devices & Services → the remote → ⋮ → **Download diagnostics** shows
+what the integration currently sees (link, pilot state, the age of each value,
+whether it is logged in and may write, and `late_delivery_protection`: whether a
+command that gets no answer can be withdrawn). Credentials are redacted and no
+position is included. Attach it when you [report a problem][issues].
+
+[Troubleshooting][troubleshooting] has more symptoms and error messages, each
+with its cause and what to do. That page is on GitHub: read it at the dock,
+because under way you may have no internet connection.
+
+## Alerts, automations and voice
+
+[`examples/automations.yaml`][automations-yaml] has three phone alerts (pilot
+disengaged, pilot engaged, and the remote going blind while the pilot is
+steering) and voice scripts for the nudges, a tack and a course.
+[Dashboard and automations][dashboard] describes them and says how to load
+the file, and [Reference][reference] has every service and event.
+
+- **A pilot that loses power fires no disengaged event.** It stops talking, so
+  all the remote sees is the Steering switch going from `on` to `unavailable`:
+  the same as a dropped link. The third example automation alerts on exactly
+  that, and its message says what is known: the remote cannot see the pilot,
+  which may or may not still be steering.
+- **In automations, scripts and voice commands call the services, not the
+  entities.** Home Assistant **silently skips** an action on an unavailable
+  entity: `button.press` on a greyed-out nudge and `switch.turn_off` on an
+  unavailable switch report success and send nothing. The services say why
+  nothing was sent, and `datahub_autopilot.disengage` sends Standby even when
+  the remote is blind.
+- **Do not expose the Steering switch or the Standby button to a voice
+  assistant**, and think twice before exposing a `tack` or `set_heading`
+  script: a misheard voice command is a large turn.
+
+## Documentation
+
+| Page | What is in it |
+|---|---|
+| [Setup in detail][setup] | Cabling a Cerbo GX to the backbone, Venus OS Large, the plugin's settings, installing, the setup form, Reconfigure |
+| [Dashboard and automations][dashboard] | The example dashboard card by card, the phone alerts and the voice scripts |
+| [Reference][reference] | How it works, every entity, what "unavailable" means, the six services, the two events |
+| [Troubleshooting][troubleshooting] | Symptoms and error messages, quoted word for word, each with its cause and what to do |
+| [Changelog][changelog] | What changed in each version |
+| [Development][development] | Running the tests, how the documentation is tested, releasing |
+
+The examples: [`examples/dashboard-remote.yaml`][dashboard-yaml] and
+[`examples/automations.yaml`][automations-yaml].
+
+## Upgrading from v1
+
+v1 only knew the DataHub. v2 kept the service names and entity ids, but on a
+Signal K remote they now command the real pilot. Before you add Signal K:
+
+1. **Search your automations and scripts for `datahub_autopilot.` calls.** The
+   v1 examples shipped a "disengage when stationary" automation that calls
+   `datahub_autopilot.disengage` when SOG stays under 0.5 kn for 3 minutes. On
+   Signal K, `disengage` means **STANDBY**: stemming a tide or becalmed in Auto,
+   that automation would hand you the helm unasked. Delete it. The v1 "watchdog
+   disengaged" alert (`event_data: auto: true`) never fires on Signal K, and the
+   v1 "engaged" message tells you to select TRACK. Start again from the current
+   `examples/automations.yaml`.
+2. **Delete the DataHub entry before you add Signal K** (or give the new remote
+   another name). Both default to "Autopilot remote", and entity ids come from
+   the name: the ids in this documentation, the dashboard and the examples
+   belong to whichever entry had the name first. The setup now refuses a second
+   remote with a name already in use. If you added Signal K next to the DataHub
+   entry under v2.0.0, your Signal K entities carry `_2` ids
+   (`switch.autopilot_remote_steering_2`, …) and the documented ids still drive
+   the DataHub entry: delete both entries and add Signal K again.
+3. **With more than one remote, say which one you mean.** Every service except
+   `disengage` now refuses to act until you pass `config_entry_id`; `disengage`
+   goes to all of them (see [Services][services]).
+
+A DataHub entry upgraded from v1 keeps its entity ids, including
+`binary_sensor.autopilot_remote_datahub_link`. There is no way back: v1.0.0
+cannot load an entry that v2 has migrated (from reading the code; not tried).
+
+What changed in 2.1.0 and 2.1.1 is in the [Changelog][changelog].
 
 ## Legacy: the DataHub Track-mode backend
 
-The original backend streams an OpenCPN-style synthetic route (XTE/RMB/APB/BOD at
-1 Hz, ramped ≤3°/s) to a PredictWind DataHub (UDP 11101), which converts it to N2K
-navigation PGNs for a pilot in **Track** mode. It requires the DataHub Autopilot
-feature (Services → NMEA → Advanced), manual Track engagement on the p70, and a
-continuous stream (max-runtime and stale-GPS watchdogs auto-disengage loudly).
+The original backend streams an OpenCPN-style synthetic route (XTE/RMB/APB/BOD
+at 1 Hz, ramped ≤3°/s) to a PredictWind DataHub (UDP 11101), which converts it
+to N2K navigation PGNs for a pilot in **Track** mode. It requires the DataHub
+Autopilot feature (Services → NMEA → Advanced), manual Track engagement on the
+p70, and a continuous stream (max-runtime and stale-GPS watchdogs auto-disengage
+loudly).
 
-On this backend the Steering switch only starts and stops the stream, headings are
-degrees true, the Target heading dial has the same 30° limit, and `tack` and
+On this backend the Steering switch only starts and stops the stream, headings
+are degrees true, the Target heading dial has the same 30° limit, and `tack` and
 `advance_waypoint` are refused.
+
+The two backends side by side:
+
+| | Signal K *(recommended)* | DataHub Track-mode *(legacy)* |
+|---|---|---|
+| Path | HA → Signal K (e.g. Cerbo GX) → Raymarine key/mode commands on NMEA2000 | HA → PredictWind DataHub → synthetic route → pilot in Track |
+| Pilot mode | Plain **Auto** — no route, no nav data | Track (engage manually on the p70) |
+| Confirmation prompts | **None seen at the dock** for Auto, Standby and ±1/±10, on one boat (see [Field status](#field-status)); not yet tried under way | One per Track engage *minimum*; see Known issues |
+| Extras | Tack, remote Auto/Standby, pilot-state sensor, no GPS fix needed | Max-runtime & stale-GPS watchdogs |
 
 ### Known issues (field-tested 2026-08, reported to PredictWind)
 
 - **Raymarine requires a head-unit confirmation** on every Track engagement and
-  every perceived waypoint change — there is no threshold and no setting to disable
-  it. Prompt-free Track operation therefore depends entirely on the DataHub keeping
-  its N2K waypoint identity stable.
-- Measured on-water: the DataHub's conversion **dropped route data in 3–10 s bursts**
-  (up to 80% absent), **latched arrival flags on** (injected `V,V` came back `A,A`),
-  and **churned waypoint identity** — each independently re-triggers the p70's
-  confirm prompt. The feature was designed for apps sending one static waypoint per
-  leg, not a continuously moving one.
+  every perceived waypoint change — there is no threshold and no setting to
+  disable it. Prompt-free Track operation therefore depends entirely on the
+  DataHub keeping its N2K waypoint identity stable.
+- Measured on-water: the DataHub's conversion **dropped route data in 3–10 s
+  bursts** (up to 80% absent), **latched arrival flags on** (injected `V,V` came
+  back `A,A`), and **churned waypoint identity** — each independently
+  re-triggers the p70's confirm prompt. The feature was designed for apps
+  sending one static waypoint per leg, not a continuously moving one.
 
-Until PredictWind addresses those, treat this backend as experimental. It remains
-useful for bench testing and as a data source — and it's why the Signal K backend
-exists.
-
-## Development
-
-```bash
-# Pure unit tests (NMEA generator, Signal K conversion helpers): pytest only
-python3 -m pytest tests/ -q --ignore=tests/ha
-
-# The integration inside a real Home Assistant core, against fake Signal K and
-# DataHub servers on 127.0.0.1 (about 9 minutes). requirements-test.txt is
-# Home Assistant 2026.12 on Python 3.14, through Home Assistant's own test
-# plugin, pytest-homeassistant. CI also runs 2026.10, 2025.4 (Python 3.13) and
-# 2024.6, the minimum (Python 3.12), through the older
-# pytest-homeassistant-custom-component, and whatever Home Assistant is
-# newest, unpinned (only the weekly run fails on that one).
-pip install -r requirements-test.txt
-python3 -m pytest tests/ha -q
-```
-
-The pure suite includes a golden differential test locking the legacy NMEA generator
-to the original field-tested implementation. Neither suite talks to a boat.
+Until PredictWind addresses those, treat this backend as experimental. It
+remains useful for bench testing and as a data source — and it's why the
+Signal K backend exists.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). No warranty: you are sending steering commands to a
-boat. Read the safety section again.
+MIT — see [LICENSE][license]. No warranty: you are sending steering commands to
+a boat. Read the safety section again.
+
+[badge-validate]: https://github.com/hoittr/ha-datahub-autopilot/actions/workflows/validate.yaml/badge.svg
+[validate]: https://github.com/hoittr/ha-datahub-autopilot/actions/workflows/validate.yaml
+[badge-status]: https://img.shields.io/badge/field%20status-dockside%20only-orange.svg
+[badge-release]: https://img.shields.io/github/v/release/hoittr/ha-datahub-autopilot
+[releases]: https://github.com/hoittr/ha-datahub-autopilot/releases
+[badge-hacs]: https://img.shields.io/badge/HACS-Custom-41BDF5.svg
+[hacs]: https://hacs.xyz/
+[badge-ha]: https://img.shields.io/badge/Home%20Assistant-2024.6%2B-blue.svg
+[home-assistant]: https://www.home-assistant.io/
+[badge-license]: https://img.shields.io/badge/License-MIT-green.svg
+[license]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/LICENSE
+[issues]: https://github.com/hoittr/ha-datahub-autopilot/issues
+[plugin]: https://github.com/SignalK/signalk-autopilot
+[setup]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/docs/setup.md
+[dashboard]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/docs/dashboard.md
+[reference]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/docs/reference.md
+[services]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/docs/reference.md#services
+[troubleshooting]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/docs/troubleshooting.md
+[changelog]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/docs/changelog.md
+[development]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/docs/development.md
+[dashboard-yaml]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/examples/dashboard-remote.yaml
+[dashboard-yaml-raw]: https://raw.githubusercontent.com/hoittr/ha-datahub-autopilot/master/examples/dashboard-remote.yaml
+[automations-yaml]: https://github.com/hoittr/ha-datahub-autopilot/blob/master/examples/automations.yaml

@@ -14,6 +14,14 @@ from fake_signalk import Boat
 
 DOMAIN = "datahub_autopilot"
 REPO = Path(__file__).resolve().parent.parent.parent
+DOCS = REPO / "docs"
+DOC_FILES = [REPO / "README.md", *sorted(DOCS.glob("*.md"))]
+
+
+def doc_text(path: Path) -> str:
+    """A documentation page as one line of text, whitespace collapsed."""
+    return " ".join(path.read_text().split())
+
 
 SWITCH = "switch.autopilot_remote_steering"
 PORT_10 = "button.autopilot_remote_port_10"
