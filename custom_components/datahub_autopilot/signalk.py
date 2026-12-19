@@ -24,7 +24,7 @@ Two rules shape everything below:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -59,6 +59,7 @@ from .const import (
     EVENT_DISENGAGED,
     EVENT_ENGAGED,
     PILOT_STATES,
+    SIGNAL_REFRESH,
     SIGNAL_UPDATE,
     STALE_AFTER,
 )
@@ -581,6 +582,7 @@ class SignalKEngine:
         # so commands need not ask again before every request.
         self._login_route_missing = False
 
+        self.signal_refresh = SIGNAL_REFRESH.format(self.entry_id)
         self.signal_update = SIGNAL_UPDATE.format(self.entry_id)
 
         self.connected = False
@@ -627,6 +629,9 @@ class SignalKEngine:
         self._mirror_waiters: set[asyncio.Future[None]] = set()
         self._last_dispatch = 0.0
         self._dispatch_pending = False
+        # The instant freshness is judged at inside one_instant (None outside
+        # it: the clock).
+        self._instant: float | None = None
         self._stopping = False
         self._commands_running = 0
         # One lock serialises keypress sequences and course changes, so two
@@ -656,10 +661,38 @@ class SignalKEngine:
 
     def _live(self, path: str) -> Any:
         """The mirrored value of a path, or None when it is not live."""
+        if not self.connected:
+            return None
         mirror = self._paths[path]
-        if self.connected and time.monotonic() < mirror.live_until:
-            return mirror.value
-        return None
+        now = time.monotonic() if self._instant is None else self._instant
+        return mirror.value if now < mirror.live_until else None
+
+    @contextlib.contextmanager
+    def one_instant(self, now: float | None = None) -> Iterator[None]:
+        """Judge freshness against a single instant for as long as the block runs.
+
+        _live reads the clock on every call, and what an entity publishes is
+        put together from several such calls (is the pilot live, in which
+        mode, engaged or not). A deadline that fell between two of them made
+        one state out of two different moments: the Steering switch said
+        "off", or "unknown", for a pilot that was in Auto the whole time.
+        Inside the block every call is judged at one instant: ``now`` if the
+        caller has just read the clock, else the moment the block is entered.
+        Nested blocks keep the instant of the outermost one, which is how
+        all entities come to take their reading at the same instant (see
+        _refresh_entities).
+
+        For synchronous code that reads the mirror to show it, and for
+        nothing else: never await inside the block, and never run a command
+        in it. Commands go by the clock.
+        """
+        outer = self._instant
+        if outer is None:
+            self._instant = time.monotonic() if now is None else now
+        try:
+            yield
+        finally:
+            self._instant = outer
 
     @property
     def pilot_live(self) -> bool:
@@ -705,7 +738,10 @@ class SignalKEngine:
     def rudder(self) -> float | None:
         """Rudder angle, signed degrees to 0.1, or None when stale."""
         value = self._live(PATH_RUDDER)
-        return None if value is None else round(value, 1)
+        # (+ 0.0: a hair to port rounds to -0.0, which Home Assistant holds
+        # to be the same reading as 0.0 and would show as whichever of the
+        # two it was given first. Always 0.0.)
+        return None if value is None else round(value, 1) + 0.0
 
     @property
     def engaged(self) -> bool:
@@ -1293,7 +1329,11 @@ class SignalKEngine:
                 return self._clear_path(mirror)
             return _NO_DISPATCH
 
-        became_live = not mirror.was_live
+        # Live again as far as the entities can know. That includes a value
+        # that had run out before this one came, although the watchdog has
+        # not noticed yet: an entity that was written in between has shown it
+        # as gone, and must be told that it is back.
+        became_live = not mirror.was_live or now >= mirror.live_until
         mirror.value = value
         mirror.live_until = live_until
         mirror.updated = now
@@ -1454,6 +1494,7 @@ class SignalKEngine:
                 reason = f"pilot state -> {new_state}"
                 self.last_disengage_reason = reason
                 last = self._last_target
+                self._refresh_entities()
                 self.hass.bus.async_fire(
                     EVENT_DISENGAGED,
                     {
@@ -1476,6 +1517,7 @@ class SignalKEngine:
 
     @callback
     def _fire_engaged(self, payload: dict[str, Any], heading: int | None) -> None:
+        self._refresh_entities()
         self.hass.bus.async_fire(
             EVENT_ENGAGED,
             {
@@ -1522,15 +1564,44 @@ class SignalKEngine:
         if went_stale:
             self._notify_mirror()
         if went_stale or self._dispatch_pending:
-            self._dispatch_now()
+            # With the instant the paths were judged at just now, so that the
+            # entities come to the same verdict as this tick.
+            self._dispatch_now(now)
 
     # ------------------------------------------------------------------ dispatch
 
     @callback
-    def _dispatch_now(self) -> None:
-        self._last_dispatch = time.monotonic()
+    def _dispatch_now(self, now: float | None = None) -> None:
+        """Push to the entities; ``now`` if the caller has just read the clock."""
+        if now is None:
+            now = time.monotonic()
+        self._last_dispatch = now
         self._dispatch_pending = False
+        # In two steps: every entity takes its reading, then every entity is
+        # written. The first state that is written can start an automation
+        # before this returns, and what that automation does to another
+        # entity of ours is delivered by that entity's reading.
+        self._refresh_entities(now)
         async_dispatcher_send(self.hass, self.signal_update)
+
+    @callback
+    def _refresh_entities(self, now: float | None = None) -> None:
+        """Have every entity take its reading of the mirror, all at one instant.
+
+        Nothing is written. This is the first half of a push, and it runs on
+        its own before an engaged or disengaged event is fired: an automation
+        can act on our entities from inside the event (and from inside the
+        first state change of a push), and Home Assistant delivers an action
+        by the entity's reading. A switch that still held "the pilot is
+        gone" there would have a Standby dropped without a word.
+
+        Only the entities' own _refresh listens to this signal, so nothing
+        else runs at the held instant. With one instant for all of them a
+        deadline cannot fall between two entities either, which would leave
+        one live and the next unavailable until the watchdog's next tick.
+        """
+        with self.one_instant(now):
+            async_dispatcher_send(self.hass, self.signal_refresh)
 
     @callback
     def _dispatch_throttled(self) -> None:
@@ -2735,24 +2806,27 @@ class SignalKEngine:
         ):
             mirror = self._paths[path]
             ages[name] = round(now - mirror.updated, 1) if mirror.updated else None
-        return {
-            "backend": self.backend,
-            "connected": self.connected,
-            "pilot_live": self.pilot_live,
-            "pilot_state": self.pilot_state,
-            "engaged": self.engaged,
-            "target": self.target,
-            "boat_heading": self.heading,
-            "sog_kn": self.sog,
-            "rudder": self.rudder,
-            "authenticated": self._token is not None,
-            "auth_error": self.auth_error,
-            "write_access": self.write_access,
-            # Whether a command that gets no answer can be withdrawn from its
-            # connection (None: no command has been answered yet).
-            "late_delivery_protection": self.put_protected,
-            "server_clock_known": self._hello_ts is not None,
-            # Seconds since the last LIVE update of each path (None: none yet
-            # on this connection).
-            "age_s": ages,
-        }
+        # One instant for the whole download, like an entity's reading: or
+        # it could say "pilot_live: true" above "pilot_state: null".
+        with self.one_instant(now):
+            return {
+                "backend": self.backend,
+                "connected": self.connected,
+                "pilot_live": self.pilot_live,
+                "pilot_state": self.pilot_state,
+                "engaged": self.engaged,
+                "target": self.target,
+                "boat_heading": self.heading,
+                "sog_kn": self.sog,
+                "rudder": self.rudder,
+                "authenticated": self._token is not None,
+                "auth_error": self.auth_error,
+                "write_access": self.write_access,
+                # Whether a command that gets no answer can be withdrawn from its
+                # connection (None: no command has been answered yet).
+                "late_delivery_protection": self.put_protected,
+                "server_clock_known": self._hello_ts is not None,
+                # Seconds since the last LIVE update of each path (None: none yet
+                # on this connection).
+                "age_s": ages,
+            }

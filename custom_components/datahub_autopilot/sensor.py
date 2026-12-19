@@ -14,7 +14,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import DEGREE, EntityCategory, UnitOfSpeed
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
@@ -131,16 +131,11 @@ class AutopilotSensor(AutopilotEntity, SensorEntity):
         super().__init__(engine, description.key)
         self.entity_description = description
 
-    @property
-    def native_value(self) -> StateType:
-        return self.entity_description.value_fn(self._engine)
-
-    @property
-    def available(self) -> bool:
-        return self.entity_description.available_fn(self._engine)
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any] | None:
-        if self.entity_description.attributes_fn is None:
-            return None
-        return self.entity_description.attributes_fn(self._engine)
+    @callback
+    def _update_attrs(self) -> None:
+        description = self.entity_description
+        engine = self._engine
+        self._attr_available = description.available_fn(engine)
+        self._attr_native_value = description.value_fn(engine)
+        if description.attributes_fn is not None:
+            self._attr_extra_state_attributes = description.attributes_fn(engine)

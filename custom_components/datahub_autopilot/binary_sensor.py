@@ -8,7 +8,7 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .entity import AutopilotEntity
@@ -37,6 +37,6 @@ class DataHubLinkSensor(AutopilotEntity, BinarySensorEntity):
     def __init__(self, engine) -> None:
         super().__init__(engine, "datahub_link")
 
-    @property
-    def is_on(self) -> bool:
-        return self._engine.connected
+    @callback
+    def _update_attrs(self) -> None:
+        self._attr_is_on = self._engine.connected

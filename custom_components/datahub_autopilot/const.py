@@ -100,4 +100,9 @@ EVENT_ENGAGED = f"{DOMAIN}_engaged"
 EVENT_DISENGAGED = f"{DOMAIN}_disengaged"
 
 # --- Dispatcher ---
+# A push to the entities is two signals, one after the other: on the first
+# every entity takes its reading of the engine, on the second every entity
+# writes its state. An engine also sends the first one alone, before it
+# fires an event. See AutopilotEntity for why.
+SIGNAL_REFRESH = f"{DOMAIN}_refresh_{{}}"
 SIGNAL_UPDATE = f"{DOMAIN}_update_{{}}"

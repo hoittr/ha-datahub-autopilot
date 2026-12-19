@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .entity import AutopilotEntity
@@ -55,11 +55,11 @@ class NudgeButton(AutopilotEntity, ButtonEntity):
         super().__init__(engine, description.key)
         self.entity_description = description
 
-    @property
-    def available(self) -> bool:
+    @callback
+    def _update_attrs(self) -> None:
         # Greyed out until the pilot can accept nudges: Signal K backend, the
         # pilot is live in Auto or Wind; DataHub backend, steering is engaged.
-        return self._engine.can_nudge
+        self._attr_available = self._engine.can_nudge
 
     async def async_press(self) -> None:
         await self._engine.async_adjust(self.entity_description.delta)

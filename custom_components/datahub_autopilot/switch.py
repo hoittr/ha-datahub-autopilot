@@ -6,7 +6,7 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import PILOT_STATES
@@ -35,26 +35,20 @@ class SteeringSwitch(AutopilotEntity, SwitchEntity):
     def __init__(self, engine) -> None:
         super().__init__(engine, "steering")
 
-    @property
-    def available(self) -> bool:
+    @callback
+    def _update_attrs(self) -> None:
+        engine = self._engine
         # Signal K mirrors the pilot's state: unless that state is arriving
         # and fresh (link up AND the pilot talking), show unavailable instead
         # of a possibly-wrong on/off. "Off" must always mean "the pilot says
         # Standby", never "we do not know". The DataHub engine owns its
         # engaged state, so it is always live.
-        return self._engine.pilot_live
-
-    @property
-    def is_on(self) -> bool | None:
-        engine = self._engine
+        self._attr_available = engine.pilot_live
         if engine.supports_pilot_state and engine.pilot_state not in PILOT_STATES:
             # A mode this integration does not know: neither on nor off.
-            return None
-        return engine.engaged
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        engine = self._engine
+            self._attr_is_on = None
+        else:
+            self._attr_is_on = engine.engaged
         attrs: dict[str, Any] = {
             "backend": engine.backend,
             "last_disengage_reason": engine.last_disengage_reason,
@@ -69,7 +63,7 @@ class SteeringSwitch(AutopilotEntity, SwitchEntity):
             remaining = engine.runtime_remaining
             if remaining is not None:
                 attrs["auto_stop_in_s"] = round(remaining)
-        return attrs
+        self._attr_extra_state_attributes = attrs
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._engine.async_engage()

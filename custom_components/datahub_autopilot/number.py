@@ -7,7 +7,7 @@ import math
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import DEGREE
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -48,16 +48,14 @@ class TargetHeadingNumber(AutopilotEntity, NumberEntity):
     def __init__(self, engine) -> None:
         super().__init__(engine, "target_heading")
 
-    @property
-    def available(self) -> bool:
-        return self._engine.can_set_target
-
-    @property
-    def native_value(self) -> float | None:
-        target = self._engine.target
+    @callback
+    def _update_attrs(self) -> None:
+        engine = self._engine
+        self._attr_available = engine.can_set_target
+        target = engine.target
         # Wrap after rounding: 359.7 reads 0 (the p70 shows 000), never 360,
         # which is above this entity's own maximum.
-        return round(target) % 360 if target is not None else None
+        self._attr_native_value = round(target) % 360 if target is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
         # number.set_value lets NaN through (NaN is neither below min nor

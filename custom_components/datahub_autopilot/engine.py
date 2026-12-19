@@ -41,6 +41,7 @@ from .const import (
     EVENT_DISENGAGED,
     EVENT_ENGAGED,
     MAX_RAMP_RATE,
+    SIGNAL_REFRESH,
     SIGNAL_UPDATE,
 )
 from .convert import round_half_away
@@ -94,6 +95,7 @@ class AutopilotEngine:
         self.cog_fallback: bool = bool(opts[CONF_COG_FALLBACK])
         self.cog_min_sog: float = float(opts[CONF_COG_MIN_SOG])
 
+        self.signal_refresh = SIGNAL_REFRESH.format(self.entry_id)
         self.signal_update = SIGNAL_UPDATE.format(self.entry_id)
 
         # Live boat state (fed by the TCP reader)
@@ -189,6 +191,15 @@ class AutopilotEngine:
     def can_set_target(self) -> bool:
         return self.connected and self.engaged
 
+    def one_instant(self) -> contextlib.AbstractContextManager[None]:
+        """Nothing to hold still: this engine owns its state, it mirrors none.
+
+        The Signal K engine judges a mirrored value by its age, so an entity
+        has to take its reading there at one instant (SignalKEngine.one_instant).
+        The entities do the same here, and it changes nothing.
+        """
+        return contextlib.nullcontext()
+
     # ------------------------------------------------------------------ control
     # Async facade shared with the Signal K backend.
 
@@ -271,6 +282,7 @@ class AutopilotEngine:
             self.host,
             self.udp_port,
         )
+        self._refresh_entities()
         self.hass.bus.async_fire(
             EVENT_ENGAGED,
             {"entry_id": self.entry_id, "heading": self.target, "source": source},
@@ -297,6 +309,7 @@ class AutopilotEngine:
         self.engaged_at = None
         self._engaged_mono = None
         _LOGGER.info("Disengaged (%s); last locked heading %s", reason, last_target)
+        self._refresh_entities()
         self.hass.bus.async_fire(
             EVENT_DISENGAGED,
             {
@@ -366,7 +379,24 @@ class AutopilotEngine:
     def async_dispatch(self) -> None:
         """Push state to all entities."""
         self._last_dispatch = time.monotonic()
+        # In two steps: every entity takes its reading, then every entity is
+        # written (see _refresh_entities).
+        self._refresh_entities()
         async_dispatcher_send(self.hass, self.signal_update)
+
+    @callback
+    def _refresh_entities(self) -> None:
+        """Have every entity take its reading of this engine; nothing is written.
+
+        The first half of a push, and on its own before the engaged and the
+        disengaged event are fired. An automation can act on the entities
+        from inside the event, and from inside the first state change of a
+        push; Home Assistant delivers an action by the entity's reading, so
+        by then every entity must have the new one. (Steering has just been
+        engaged: the nudge buttons must already be available to an
+        automation that answers the engaged event with a nudge.)
+        """
+        async_dispatcher_send(self.hass, self.signal_refresh)
 
     @callback
     def _dispatch_throttled(self) -> None:
