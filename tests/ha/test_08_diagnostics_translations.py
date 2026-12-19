@@ -394,7 +394,7 @@ def test_manifest_file_is_what_hassfest_and_hacs_expect() -> None:
     keys = list(manifest)
     assert keys[:2] == ["domain", "name"] and keys[2:] == sorted(keys[2:])
     assert manifest["domain"] == DOMAIN == COMPONENT.name
-    assert manifest["version"] == "2.1.0"
+    assert manifest["version"] == "2.1.1"
     assert manifest["requirements"] == []
     assert manifest["dependencies"] == ["persistent_notification"]
     hacs = json.loads((REPO / "hacs.json").read_text())
@@ -403,7 +403,7 @@ def test_manifest_file_is_what_hassfest_and_hacs_expect() -> None:
 
 async def test_manifest(hass: HomeAssistant) -> None:
     integration = await async_get_integration(hass, DOMAIN)
-    assert integration.version is not None and str(integration.version) == "2.1.0"
+    assert integration.version is not None and str(integration.version) == "2.1.1"
     assert integration.config_flow is True
     assert integration.iot_class == "local_push"
     assert integration.requirements == []
