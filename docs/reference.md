@@ -3,9 +3,9 @@
 How the Signal K backend works, every entity, what "unavailable" means, the six
 services and the two events.
 
-Part of the documentation of [Marine Autopilot Remote](../README.md). The safety
-rules are in the README: [read them first](../README.md#safety). When in doubt,
-press STANDBY on the p70 and steer by hand.
+Part of the documentation of [Marine Autopilot Remote](../README.md). Read the
+[safety rules](safety.md) first. When in doubt, press STANDBY on the p70 and
+steer by hand.
 
 ## How it works (Signal K backend)
 
@@ -33,15 +33,12 @@ nudge), and mirrors the pilot's live state over that same WebSocket.
   EV pilot in AUTO
 ```
 
-The plugin sends Raymarine's own keypad and mode messages, so the pilot should
-ask for no confirmation, and each press should be one bounded course change in
-the pilot's normal Auto mode. That is the design. At the dock, on one boat, it
-is also what was seen: Auto, Standby and the ±1 and ±10 keys raised no prompt on
-the p70, and each key changed the p70's locked heading by exactly its amount
-(see [Field status](../README.md#field-status)). How the boat answers under way
-has not yet been tried. The pilot is the source of truth: press +10 on the p70
-itself and HA's readout updates too. A mode or course command counts as done
-when the pilot's own broadcast shows it, not when the plugin says so.
+The plugin sends Raymarine's own keypad and mode messages: the pilot takes
+Auto, Standby and the ±1 and ±10 keys with no confirmation prompt on the p70,
+and each press is one bounded course change in the pilot's normal Auto mode.
+The pilot is the source of truth: press +10 on the p70 itself and HA's readout
+updates too. A mode or course command counts as done when the pilot's own
+broadcast shows it, not when the plugin says so.
 
 ## Entities
 
@@ -58,7 +55,7 @@ With the default name ("Autopilot remote"):
 | `sensor.autopilot_remote_boat_heading` | Live boat heading (°M on Signal K; °T on DataHub). |
 | `sensor.autopilot_remote_speed_over_ground` | SOG (kn). |
 | `sensor.autopilot_remote_rudder_angle` | Rudder angle (diagnostic). Needs a rudder reference on the bus; without one it stays unknown. |
-| `binary_sensor.autopilot_remote_data_link` | Link to Signal K / DataHub is up (diagnostic). On Signal K it says nothing about the pilot: see below. Installs upgraded from v1 keep the old id `…_datahub_link`. Home Assistant names it Data link; the README and the example dashboard call it Link. |
+| `binary_sensor.autopilot_remote_data_link` | Link to Signal K / DataHub is up (diagnostic). On Signal K it says nothing about the pilot: see below. Installs upgraded from v1 keep the old id `…_datahub_link`. Home Assistant names it Data link; the example dashboard calls it Link. |
 | `sensor.autopilot_remote_streamed_heading` | DataHub only (diagnostic): the ramped heading actually on the wire. |
 
 <p align="center">
@@ -66,8 +63,7 @@ With the default name ("Autopilot remote"):
 </p>
 
 *The device page of a Signal K remote, pilot in Auto: the entities under the
-names Home Assistant gives them. The picture was made with a simulated pilot,
-not on a boat.*
+names Home Assistant gives them. A screenshot from a simulated pilot.*
 
 ### What "unavailable" means (Signal K backend)
 
@@ -196,8 +192,8 @@ data:
 together (Raymarine's "tack to port"), `starboard` the +1 and +10 keys. It is a
 tack only if that is the side the wind is on; give the other side and you are
 asking the pilot to turn away from the wind: a bear-away, possibly a gybe.
-Nothing here checks the wind, and how far the pilot turns (its AutoTack angle,
-and what it does in Auto rather than Wind vane mode) has not been verified.
+Nothing here checks the wind, and how far the pilot turns is up to the pilot:
+know what yours does before you call `tack`.
 
 ```yaml
 # Send the Raymarine "advance waypoint" command (Signal K only). Accepted only

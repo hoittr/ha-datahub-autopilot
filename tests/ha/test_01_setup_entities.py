@@ -20,7 +20,7 @@ from helpers import (
 
 
 async def test_setup_creates_exactly_the_documented_entities(hass: HomeAssistant, boat) -> None:
-    """README 'Entities' table + examples/*.yaml use these ids with the default name."""
+    """docs/reference.md 'Entities' table + examples/*.yaml use these ids with the default name."""
     entry = await setup_sk(hass, boat)
     assert entry.state is ConfigEntryState.LOADED
 

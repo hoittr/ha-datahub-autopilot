@@ -2,9 +2,7 @@
 
 What changed in each version.
 
-Part of the documentation of [Marine Autopilot Remote](../README.md). The safety
-rules are in the README: [read them first](../README.md#safety). When in doubt,
-press STANDBY on the p70 and steer by hand.
+Part of the documentation of [Marine Autopilot Remote](../README.md).
 
 ## 2.1.1
 
@@ -23,9 +21,8 @@ press STANDBY on the p70 and steer by hand.
   something else changed.
 - Rudder angle no longer reads "-0.0".
 - What is sent to the pilot, and when a command is refused, did not change.
-- The documentation was reorganised: the README is the path from nothing to a
-  commissioned remote, and the reference moved to `docs/`. The field status
-  records the dockside steps run on 2026-12-18 with v2.1.0.
+- The documentation was reorganised: the README is now a short introduction,
+  and the detail (setup, first-use checklist, safety, upgrading) is in `docs/`.
 
 ## 2.1.0
 
@@ -34,7 +31,7 @@ If you ran 2.0.0:
 - the setup refuses a second remote with a name already in use;
 - with more than one remote, every service except `disengage` refuses to act
   until you pass `config_entry_id` (for these two, see points 2 and 3 of
-  [Upgrading from v1](../README.md#upgrading-from-v1));
+  [Upgrading from v1](upgrading.md));
 - entities go *unavailable* instead of showing old data (a test for the switch
   being `off` now matches only a live Standby);
 - `engage` never takes the pilot out of Wind or Track;
@@ -53,8 +50,7 @@ If you ran 2.0.0:
 
 ## 2.0.0
 
-Added the Signal K backend. See
-[Upgrading from v1](../README.md#upgrading-from-v1).
+Added the Signal K backend. See [Upgrading from v1](upgrading.md).
 
 ## 1.0.0
 

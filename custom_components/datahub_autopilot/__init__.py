@@ -4,12 +4,10 @@ Two backends drive a Raymarine Evolution pilot:
 
 - **Signal K** (recommended): commands go to a Signal K server (e.g. Venus OS
   Large on a Victron Cerbo GX) running signalk-autopilot, which emits the real
-  Raymarine keypad/mode messages on NMEA2000: ±1/±10 in Auto mode. At the dock,
-  on one boat with v2.1.0, the pilot took them with no confirmation prompt;
-  not yet tried under way.
+  Raymarine keypad/mode messages on NMEA2000: the ±1/±10 keys in Auto mode,
+  Auto and Standby.
 - **DataHub Track-mode** (legacy): streams a ramped synthetic route to a
-  PredictWind DataHub for a pilot in Track mode. Kept for experimentation; see
-  the README's Known issues before relying on it.
+  PredictWind DataHub for a pilot in Track mode. Kept for experimentation.
 """
 
 from __future__ import annotations

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import re
+from types import SimpleNamespace
 
 import voluptuous as vol
 import yaml
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, translation
 from homeassistant.helpers.service import async_get_all_descriptions
 from homeassistant.loader import async_get_integration
@@ -14,7 +18,8 @@ from homeassistant.setup import async_setup_component
 
 from helpers import (
     BOAT_HEADING, DOC_FILES, DOCS, DOMAIN, LINK, LOCKED, NUMBER, PILOT_STATE, PORT_1, PORT_10,
-    REPO, RUDDER, SOG, STANDBY, STBD_1, STBD_10, SWITCH, doc_text, in_auto, setup_sk, wait_for,
+    REPO, RUDDER, SK_PREFIX, SOG, STANDBY, STBD_1, STBD_10, SWITCH, doc_text, in_auto, setup_sk,
+    wait_for,
 )
 
 USERS = {"ha": {"password": "s3cret-pw", "type": "readwrite"}}
@@ -160,15 +165,14 @@ def test_strings_and_english_translation_are_the_same_file() -> None:
 
 
 def test_wording_claims_only_what_is_known() -> None:
-    """Text a user reads before the first trial must not promise what nobody has seen.
+    """Text a user reads before the first use says what the integration does, no more.
 
-    On a real pilot only the dockside steps of the checklist have been run
-    (README, Field status). The setup dialog says what the backend does and
-    nothing about prompts; the advance-waypoint service names the command it
-    sends and when it is accepted, not an effect on the p70 that is
-    unverified; the plugin is described the way the Signal K Appstore and the
-    plugin configuration really list it; and the module docstring states the
-    field status as it is.
+    The setup dialog says what the backend does and nothing about prompts; the
+    advance-waypoint service names the command it sends and when it is
+    accepted, not an effect on the p70; the plugin is described the way the
+    Signal K Appstore and the plugin configuration really list it; and the
+    module docstring names the two backends and what each sends, with no
+    account of trials.
     """
     strings = json.loads((COMPONENT / "strings.json").read_text())
     readme = doc_text(REPO / "README.md")
@@ -177,19 +181,26 @@ def test_wording_claims_only_what_is_known() -> None:
     assert "prompt" not in intro.lower()
     assert "sends Raymarine key commands to the pilot over NMEA 2000" in intro
     assert "signalk-autopilot plugin" in intro
+    # it names the other backend and sends the reader nowhere for it: the README
+    # has no section on it any more, and no "Known issues"
+    assert intro.endswith(" The DataHub Track-mode backend is legacy.")
+    assert "known issues" not in intro.lower() and "readme" not in intro.lower()
+    # (no text shown in Home Assistant points at a section of the README by name)
+    shown = (COMPONENT / "strings.json").read_text() + (COMPONENT / "services.yaml").read_text()
+    assert "known issues" not in shown.lower() and "README's" not in shown
     # where the plugin is really found: by searching the Appstore for "autopilot",
     # under its package name and its listed name, and under "Autopilot Control"
-    # in the plugin configuration. The README (Quick start, step 2) and the
-    # setup page say it the same way.
+    # in the plugin configuration. The setup page (step 2) says it the same way,
+    # and the README (Install, step 2) in short.
     missing = strings["config"]["error"]["plugin_missing"]
-    for text in (missing, readme, setup):
+    for text in (missing, setup):
         assert 'search for "autopilot"' in text, text[:200]
         assert 'listed as "Signal K autopilot"' in text, text[:200]
         assert 'Server → Plugin Config → "Autopilot Control"' in text, text[:200]
     assert "the package is @signalk/signalk-autopilot" in missing
-    assert "the package is `@signalk/signalk-autopilot`" in readme
     assert "the package is `@signalk/signalk-autopilot`" in setup
-    assert "Appstore: @signalk" not in missing
+    assert 'search for "autopilot" and install `@signalk/signalk-autopilot`' in readme
+    assert "Appstore: @signalk" not in missing and "Appstore: @signalk" not in readme
     services = yaml.safe_load((COMPONENT / "services.yaml").read_text())
     for text in (services["advance_waypoint"]["description"],
                  strings["services"]["advance_waypoint"]["description"]):
@@ -197,25 +208,90 @@ def test_wording_claims_only_what_is_known() -> None:
         assert "only while the pilot is live in Track mode" in text, text
         assert "TRACK again" not in text and "onfirm" not in text, text
         assert "plugin's" not in text, text
-    # the module docstring states the field status as it is: no prompt was seen
-    # at the dock, on one boat; nothing has been tried under way
+    # the module docstring names the two backends and what the Signal K one sends.
+    # It promises nothing about prompts and gives no account of trials, and it
+    # does not point at a README section that is gone. Neither does the docstring
+    # of any other module.
+    for module in sorted(COMPONENT.glob("*.py")):
+        about = ast.get_docstring(ast.parse(module.read_text())) or ""
+        assert about, module.name
+        for gone in ("known issues", "readme's", "field-tested", "proven", "on the boat"):
+            assert gone not in " ".join(about.lower().split()), (module.name, gone)
     docstring = " ".join((COMPONENT / "__init__.py").read_text().split('"""')[1].split())
-    assert "Prompt-free" not in docstring
-    assert "not yet confirmed on a real pilot" not in docstring
-    assert "At the dock, on one boat with v2.1.0" in docstring
-    assert "not yet tried under way" in docstring
+    assert "**Signal K** (recommended)" in docstring
+    assert "**DataHub Track-mode** (legacy)" in docstring
+    assert ("the real Raymarine keypad/mode messages on NMEA2000: the ±1/±10 keys in Auto "
+            "mode, Auto and Standby.") in docstring
+    for gone in ("prompt", "at the dock", "on one boat", "not yet", "real pilot", "known issues"):
+        assert gone not in docstring.lower(), gone
 
 
-def test_readme_quotes_the_errors_as_the_code_words_them() -> None:
+def _source_texts() -> tuple[list[str], list[list[str | None]]]:
+    """Every string of the integration's source, docstrings apart: the plain ones
+    whole, and each f-string as its literal pieces in order, None for a value."""
+    plain: list[str] = []
+    formatted: list[list[str | None]] = []
+    for module in sorted(COMPONENT.glob("*.py")):
+        tree = ast.parse(module.read_text())
+        skip = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = node.body[0] if node.body else None
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    skip.add(id(first.value))
+            if isinstance(node, ast.JoinedStr):
+                skip.update(id(value) for value in node.values)
+                formatted.append([value.value if isinstance(value, ast.Constant) else None
+                                  for value in node.values])
+        plain += [node.value for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                  and id(node) not in skip]
+    return plain, formatted
+
+
+def _fits(pieces: list[str | None], quote: str, longest: int = 40) -> bool:
+    """Whether ``quote`` is part of what an f-string can produce: it starts and
+    ends in the f-string's literal text, matches that text letter for letter,
+    and each value in between stands for 1 to ``longest`` characters."""
+
+    def rest(at: int, index: int) -> bool:
+        if at == len(quote):
+            return True
+        if index == len(pieces):
+            return False
+        piece = pieces[index]
+        if piece is None:
+            return any(rest(to, index + 1)
+                       for to in range(at + 1, min(at + longest, len(quote) - 1) + 1))
+        size = min(len(piece), len(quote) - at)
+        return quote[at:at + size] == piece[:size] and (
+            at + size == len(quote) or rest(at + size, index + 1))
+
+    for index, piece in enumerate(pieces):
+        for offset in range(len(piece or "")):
+            size = min(len(piece) - offset, len(quote))
+            if quote[:size] == piece[offset:offset + size] and (
+                    size == len(quote) or rest(size, index + 1)):
+                return True
+    return False
+
+
+def test_docs_quote_the_errors_as_the_code_words_them() -> None:
     """The troubleshooting page is searched for the text on the screen: it must match.
 
     The documentation is README.md plus docs/*.md. The error texts are pinned
-    to the page a reader searches, docs/troubleshooting.md.
+    to the page a reader searches, docs/troubleshooting.md. The README quotes
+    none; the first-use checklist and the safety rules quote some, and those
+    are held to the same texts of the code. And whatever any page quotes,
+    *"…"*, is a text of the code: see the end of this test.
     """
-    from custom_components.datahub_autopilot import signalk
+    import custom_components.datahub_autopilot as integration
+    from custom_components.datahub_autopilot import const, signalk
 
-    readme = doc_text(REPO / "README.md")
     troubleshooting = doc_text(DOCS / "troubleshooting.md")
+    checklist = doc_text(DOCS / "checklist.md")
+    safety = doc_text(DOCS / "safety.md")
+    reference = doc_text(DOCS / "reference.md")
 
     def given_up(reason: str, *, standby: bool = False, reset: bool = True,
                  unsent: bool = False) -> str:
@@ -223,9 +299,23 @@ def test_readme_quotes_the_errors_as_the_code_words_them() -> None:
         put.withdrawn, put.reset, put.unsent = reason, reset, unsent
         return signalk.SignalKEngine._withdrawn_message(put)
 
+    plain_strings, f_strings = _source_texts()
+    assert len(plain_strings) > 300 and len(f_strings) > 80, (len(plain_strings), len(f_strings))
+
+    def refused(state: str, allowed: tuple[str, ...], need: str) -> str:
+        """The engine's refusal of a command for the pilot's state, in its own words."""
+        assert need in plain_strings, need
+        try:
+            signalk.SignalKEngine._require_state(SimpleNamespace(pilot_state=state), allowed, need)
+        except HomeAssistantError as err:
+            return str(err)
+        raise AssertionError(f"{state} is allowed")
+
     assert signalk.HTTP_TIMEOUT == 10.0 and signalk.KEYPRESS_TIMEOUT == 5.0
     lagging = signalk.PLUGIN_STATE_REFUSALS[signalk.PATH_ADJUST]
-    for text in (
+    # The answer to a Standby that went out to a silent pilot.
+    silent = signalk.SignalKEngine._standby_unconfirmed(None, blind=True)
+    worded = (
         signalk.MSG_STATE_UNKNOWN,
         signalk.MSG_NO_HANDLER,
         signalk.MSG_BUSY,
@@ -243,8 +333,13 @@ def test_readme_quotes_the_errors_as_the_code_words_them() -> None:
         signalk.MSG_STREAM_CLOSED,
         # (worded by the engine exactly so: test_13_refusals.py)
         f"Autopilot command failed: {lagging} (refused twice; pilot state reads 'auto')",
-        "Pilot is in 'auto' — advancing a waypoint needs Track mode",
-    ):
+        refused("auto", ("route",), "advancing a waypoint needs Track mode"),
+        "already steering in wind; mode not changed",
+        "already steering in route; mode not changed",
+        silent,
+    )
+    assert worded[-4] == "Pilot is in 'auto' — advancing a waypoint needs Track mode"
+    for text in worded:
         assert f'*"{text}"*' in troubleshooting, text
     # the other three refusals, and a timeout whose connection could not be reset,
     # are quoted by their distinguishing part
@@ -263,15 +358,79 @@ def test_readme_quotes_the_errors_as_the_code_words_them() -> None:
     assert given_up("timeout", standby=True).startswith(
         "Standby was sent but is NOT confirmed: Signal K gave no answer within 10 s (timed out); "
     )
-    # The answer to a Standby that went out to a silent pilot. The README quotes
-    # it twice, as what was seen on a real pilot (Field status) and as what
-    # step 6 of the checklist expects; the reference gives it for `disengage`.
-    silent = signalk.SignalKEngine._standby_unconfirmed(None, blind=True)
-    status = readme.split("## Field status")[1].split('<a name="safety">')[0]
-    checklist = readme.split("## Commissioning checklist")[1].split(
-        "## If something looks wrong")[0]
-    for where in (status, checklist, doc_text(DOCS / "reference.md")):
+    # Step 6 of the first-use checklist expects that answer whole, and the
+    # reference gives it for `disengage`.
+    for where in (checklist, reference):
         assert f'*"{silent}"*' in where, silent
+    # Every error the checklist and the safety rules quote is a text of the code:
+    # whole, or, around an ellipsis, each part of it.
+    quote = re.compile(r'(?<!\*)\*"([^"]+)"\*(?!\*)')
+    quoted = {"checklist.md": quote.findall(checklist), "safety.md": quote.findall(safety)}
+    assert len(quoted["checklist.md"]) == 7 and len(quoted["safety.md"]) == 1, quoted
+    for page, quotes in quoted.items():
+        for text in quotes:
+            parts = [part.strip() for part in text.split("…") if part.strip()]
+            assert parts, (page, text)
+            for part in parts:
+                assert any(part in message for message in worded), (page, part)
+    # Whatever a page quotes, *"…"*, is a text of the code: one of the messages
+    # above, or a string of the source or of strings.json, or an f-string of the
+    # source with its values filled in. Around an ellipsis, each part of it.
+    # A message that the code puts together from several of its texts is put
+    # together here the same way:
+    label = integration._label(SimpleNamespace(name=const.DEFAULT_NAME, backend="signalk"))
+    assert SK_PREFIX == f"{label}: " == "Autopilot remote (Signal K): "
+    known = [
+        *worded,
+        # how a service error starts: the remote's name and backend
+        SK_PREFIX,
+        SK_PREFIX + refused("standby", signalk.NUDGE_STATES,
+                            "nudges need Auto or Wind mode (engage first)"),
+        # the plugin's own verdict (its words after the constant), passed on
+        str(signalk._command_failed(
+            signalk.PATH_STATE, 400, f"{signalk.PLUGIN_NO_CONFIRMATION} standby != auto")),
+    ]
+
+    def texts(node) -> list[str]:
+        if isinstance(node, dict):
+            return [text for value in node.values() for text in texts(value)]
+        return [node]
+
+    shown = texts(json.loads((COMPONENT / "strings.json").read_text()))
+    # (the dashboard page quotes the alert of the third example automation)
+    elsewhere = {"dashboard.md": doc_text(REPO / "examples" / "automations.yaml")}
+    counted = {}
+    for page in DOC_FILES:
+        quotes = quote.findall(doc_text(page))
+        counted[page.name] = len(quotes)
+        for text in quotes:
+            parts = [part.strip() for part in text.split("…") if part.strip()]
+            assert parts, (page.name, text)
+            for part in parts:
+                assert (
+                    any(part in message for message in (*known, *shown, *plain_strings))
+                    or any(_fits(pieces, part) for pieces in f_strings)
+                    or part in elsewhere.get(page.name, "")
+                ), (page.name, part)
+            # a value in such a text is one the code can put there: a pilot state
+            # between quotes, and a mode the pilot can be steering in besides Auto
+            assert set(re.findall(r"'(\w+)'", text)) <= set(signalk.PILOT_STATES), text
+            assert set(re.findall(r"steering in (\w+)", text)) <= (
+                set(signalk.ENGAGED_STATES) - {"auto"}), text
+    # the pattern still finds them, page by page
+    assert counted == {
+        "README.md": 0, "changelog.md": 1, "checklist.md": 7, "dashboard.md": 1,
+        "development.md": 0, "reference.md": 10, "safety.md": 1, "setup.md": 0,
+        "troubleshooting.md": 44, "upgrading.md": 0,
+    }, counted
+    # (_fits holds an f-string to its letters, and lets a value be a value)
+    dial = ["Refusing a ", None, "° change from the Target heading dial (limit ", None,
+            "° per entry): use the set_heading service for a larger course change"]
+    assert dial in f_strings
+    assert _fits(dial, "Refusing a 143° change from the Target heading dial (limit 30° per entry)")
+    assert not _fits(dial, "Refusing a 143° turn from the Target heading dial (limit 30° per entry)")
+    assert not _fits(dial, "Refusing a 143° change from the Target heading dial (limit 30")
+    assert not _fits(dial, "143° change from the Target heading dial")
     # a reset connection discards what Home Assistant had not delivered yet, no more.
     # Measured on a real server: an Auto and a Standby that had left Home Assistant
     # were carried out 20 s after both had been reported as failed. So neither the
@@ -279,14 +438,14 @@ def test_readme_quotes_the_errors_as_the_code_words_them() -> None:
     said = [*(doc_text(page) for page in DOC_FILES),
             given_up("timeout"), given_up("timeout", standby=True), given_up("disengage"),
             (COMPONENT / "strings.json").read_text(), (COMPONENT / "services.yaml").read_text()]
-    assert len(DOC_FILES) >= 7, DOC_FILES      # README.md and the six pages of docs/
+    assert len(DOC_FILES) == 10, DOC_FILES     # README.md and the nine pages of docs/
     for claim in ("cannot arrive later", "cannot arrive after", "will not be delivered late",
                   "not left to arrive", "will not arrive late", "cannot be delivered late"):
         for text in said:
             assert claim not in text, claim
     assert "nothing still queued on the Home Assistant side is delivered" in troubleshooting
     assert "cannot be recalled" in troubleshooting
-    assert "cannot be recalled" in readme
+    assert "cannot be recalled" in safety
     for text in (given_up("timeout"), given_up("timeout", standby=True), given_up("disengage")):
         assert "nothing still queued on the Home Assistant side will be delivered" in text
         assert "what had already left it may still be carried out, even late" in text

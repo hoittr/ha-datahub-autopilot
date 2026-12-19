@@ -1,12 +1,12 @@
 """Asyncio streaming engine for the DataHub Track-mode autopilot method.
 
-Ported from the field-tested ``streamer.py``: reads live NMEA0183 (RMC/HDT/RSA)
+Ported from the original ``streamer.py``: reads live NMEA0183 (RMC/HDT/RSA)
 from the DataHub's TCP feed, and while engaged emits an OpenCPN-style synthetic
 route (XTE + RMB + APB + BOD) at 1 Hz to the DataHub's UDP input, ramping heading
 changes at <= ramp_rate deg/sec so commanded course changes stay smooth. The
 DataHub converts the route to N2K PGNs 129283/129284/129285 which a Raymarine
 Evolution pilot in TRACK mode follows. Note: ramping does NOT suppress the p70's
-Track confirmation prompts — see the README's Known issues for that saga.
+Track confirmation prompts.
 """
 
 from __future__ import annotations
@@ -558,7 +558,7 @@ class AutopilotEngine:
         return transport
 
     async def _send_route(self, sentences: list[str]) -> None:
-        """Send each sentence via UDP, mirrored on the TCP link (proven method)."""
+        """Send each sentence via UDP, mirrored on the TCP link."""
         udp = await self._ensure_udp()
         writer = self._tcp_writer
         for sentence in sentences:

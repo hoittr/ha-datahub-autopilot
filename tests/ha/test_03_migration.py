@@ -67,7 +67,7 @@ async def test_v1_entry_migrates_and_loads(hass: HomeAssistant, datahub) -> None
 
     registry = er.async_get(hass)
     ids = {e.entity_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)}
-    # every v1 entity id survives, including the old ..._datahub_link (README line 109)
+    # every v1 entity id survives, including the old ..._datahub_link (docs/upgrading.md)
     assert ids == set(V1_KEYS.values()), ids ^ set(V1_KEYS.values())
     assert st(hass, "binary_sensor.autopilot_remote_datahub_link") == "on"
     assert st(hass, SWITCH) == "off"

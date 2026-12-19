@@ -4,8 +4,7 @@
 #
 # Upgrading from v1: delete the v1 example automations first, above all
 # "disengage when stationary". On the Signal K backend
-# datahub_autopilot.disengage puts the pilot in STANDBY (README, "Upgrading
-# from v1").
+# datahub_autopilot.disengage puts the pilot in STANDBY (docs/upgrading.md).
 #
 # With more than one autopilot remote set up (for example a leftover DataHub
 # entry next to Signal K), every datahub_autopilot.* call below refuses to

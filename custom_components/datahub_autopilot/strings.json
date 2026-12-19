@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Choose how to reach your autopilot",
-        "description": "Signal K is the recommended backend: it sends Raymarine key commands to the pilot over NMEA 2000, through the signalk-autopilot plugin of a Signal K server (e.g. Venus OS Large on a Victron Cerbo GX). The DataHub Track-mode backend is legacy; see the README's Known issues.",
+        "description": "Signal K is the recommended backend: it sends Raymarine key commands to the pilot over NMEA 2000, through the signalk-autopilot plugin of a Signal K server (e.g. Venus OS Large on a Victron Cerbo GX). The DataHub Track-mode backend is legacy.",
         "data": {
           "backend": "Backend"
         }

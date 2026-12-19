@@ -1,9 +1,9 @@
 """Pure NMEA0183 helpers for the DataHub Track-mode autopilot method.
 
-These functions are a faithful port of the proven ``streamer.py`` that was
-verified end-to-end on the boat (Mac -> DataHub -> N2K -> EV pilot -> rudder).
-They are deliberately kept free of Home Assistant imports so they can be unit
-tested standalone and diffed against the original script.
+These functions are a faithful port of the original ``streamer.py``
+(Mac -> DataHub -> N2K -> EV pilot -> rudder). They are deliberately kept free
+of Home Assistant imports so they can be unit tested standalone and diffed
+against the original script.
 """
 
 from __future__ import annotations

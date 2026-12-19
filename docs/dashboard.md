@@ -3,9 +3,9 @@
 The example dashboard card by card, and the phone alerts and voice scripts of
 the example automations.
 
-Part of the documentation of [Marine Autopilot Remote](../README.md). The safety
-rules are in the README: [read them first](../README.md#safety). When in doubt,
-press STANDBY on the p70 and steer by hand.
+Part of the documentation of [Marine Autopilot Remote](../README.md). Read the
+[safety rules](safety.md) first. When in doubt, press STANDBY on the p70 and
+steer by hand.
 
 ## The example dashboard
 
@@ -26,8 +26,8 @@ confirmation.
 </p>
 
 *The example dashboard as Home Assistant shows it at phone width: with the pilot
-in Auto, in Standby, and in Auto again in the dark theme. All three pictures
-were made with a simulated pilot, not on a boat.*
+in Auto, in Standby, and in Auto again in the dark theme. Screenshots from a
+simulated pilot.*
 
 The cards, from top to bottom:
 
@@ -79,7 +79,7 @@ homeassistant:
 Upgrading from v1: delete the v1 example automations first, above all
 "disengage when stationary". On the Signal K backend
 `datahub_autopilot.disengage` puts the pilot in STANDBY
-([Upgrading from v1](../README.md#upgrading-from-v1)).
+([Upgrading from v1](upgrading.md)).
 
 With more than one autopilot remote set up (for example a leftover DataHub
 entry next to Signal K), every `datahub_autopilot.*` call in the file refuses
@@ -120,6 +120,14 @@ same as a dropped link. The third example automation alerts on exactly that, and
 its message says what is known: the remote cannot see the pilot, which may or
 may not still be steering.
 
+**In automations, scripts and voice commands call the services, not the
+entities.** Home Assistant **silently skips** an action on an unavailable
+entity: `button.press` on a greyed-out nudge and `switch.turn_off` on an
+unavailable switch report success and send nothing. The services say why
+nothing was sent, and `datahub_autopilot.disengage` sends Standby even when the
+remote is blind. [Reference](reference.md#services) has every service and
+event.
+
 ## Voice scripts
 
 - **Port ten, Port one, Starboard one and Starboard ten** (`helm_port_ten`,
@@ -142,7 +150,5 @@ may not still be steering.
   23" for 235 is a 143 degree turn.
 
 **Do not expose the Steering switch or the Standby button to a voice
-assistant** ([Safety](../README.md#safety)).
-
-Of the services these scripts call, `tack` and `set_heading` have not yet been
-tried on a real pilot ([Field status](../README.md#field-status)).
+assistant**, and think twice before exposing a `tack` or `set_heading` script:
+a misheard voice command is a large turn ([Safety](safety.md#what-the-controls-do)).

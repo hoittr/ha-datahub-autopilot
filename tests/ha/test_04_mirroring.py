@@ -275,7 +275,7 @@ async def test_engage_and_disengage_events_from_the_p70(hass: HomeAssistant, boa
 
 
 async def test_engaged_event_reports_the_newly_locked_heading(hass: HomeAssistant, boat) -> None:
-    """README/examples: 'Pilot engaged — locked {{ trigger.event.data.heading }}°'.
+    """examples/automations.yaml: 'Pilot engaged — locked {{ trigger.event.data.heading }}°'.
 
     The pilot reports its mode (PGN 65379) and its locked heading (PGN 65360)
     as separate deltas. The event must carry the heading of THIS engagement:
